@@ -1,0 +1,65 @@
+{
+  "name": "avalon-tavern",
+  "version": "1.0.0",
+  "description": "A single-table 3D Avalon game for 5–10 players on mobile and desktop browsers.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Maxduan1101/avalon-tavern.git"
+  },
+  "homepage": "https://github.com/Maxduan1101/avalon-tavern#readme",
+  "bugs": {
+    "url": "https://github.com/Maxduan1101/avalon-tavern/issues"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "tsx src/server/index.ts --dev",
+    "build": "vite build && node scripts/build/build-server.mjs",
+    "build:server": "node scripts/build/build-server.mjs",
+    "start": "node dist-server/server/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "setup": "node scripts/setup.mjs",
+    "test:table": "node scripts/verify/private-peers.mjs",
+    "test:lobby": "tsx scripts/verify/private-lobby-expiry.ts"
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
+  },
+  "dependencies": {
+    "@fontsource/noto-serif-sc": "^5.3.1",
+    "express": "^4.22.3",
+    "helmet": "^8.3.0",
+    "livekit-client": "^2.22.4",
+    "livekit-server-sdk": "^2.19.1",
+    "lucide": "^1.56.0",
+    "morphdom": "^2.7.8",
+    "proxy-addr": "^2.0.8",
+    "socket.io": "^4.8.4",
+    "socket.io-client": "^4.8.4",
+    "three": "^0.180.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@livekit/rtc-node": "^1.1.0",
+    "@playwright/test": "^1.64.1",
+    "@types/express": "^4.17.25",
+    "@types/node": "^24.19.2",
+    "@types/proxy-addr": "^2.0.3",
+    "@types/three": "^0.180.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.13.0",
+    "globals": "^17.13.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.0",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.4",
+    "yaml": "^2.9.1"
+  }
+}

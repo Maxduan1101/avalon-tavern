@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { makeCozyHead } from "./cozyHeads";
 import { makeStreetHead } from "./streetHeads";
+import { fumoHead } from "./fumo";
 import { makeSnowHead } from "./snowHeads";
 import type { Avatar } from "../../shared/tavern";
 
@@ -475,7 +476,8 @@ const sculptors = { pig, frog, cat, fox, panda, rabbit, shark, owl, dog, goat };
 export function makeHead(avatar: Avatar): THREE.Group {
   if (avatar === "moss" || avatar === "bun") return makeCozyHead(avatar);
   if (avatar === "kid" || avatar === "phone") return makeStreetHead(avatar);
-  if (avatar === "ice" || avatar === "twin") return makeSnowHead(avatar);
+  if (avatar === "ice") return fumoHead();
+  if (avatar === "twin") return makeSnowHead();
   const root = new THREE.Group();
   root.name = avatar;
   sculptors[avatar](root);

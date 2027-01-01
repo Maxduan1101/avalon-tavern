@@ -1,0 +1,132 @@
+[data-move] {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.inn-seat .inn-body.inn-away { opacity: 0; }
+.inn-roam {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  container-type: size;
+}
+.inn-seat:has(.player-card[role=button]:is(:hover,:focus-visible)) { z-index: 13; }
+.inn-pawn {
+  --pawn-size: clamp(46px, min(14cqw, 16cqh), 82px);
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--pawn-size);
+  height: var(--pawn-size);
+  transform: translate3d(
+    calc((100cqw - var(--pawn-size)) * var(--walk-x)),
+    calc((100cqh - var(--pawn-size) - 20px) * var(--walk-y)), 0
+  );
+  will-change: transform;
+}
+.inn-pawn:not(.own) { transition: transform 167ms linear; }
+.inn-pawn::before {
+  content: "";
+  position: absolute;
+  inset: 84% 8% -8%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #130e0cbd 10%, #160b0785 45%, #120c0700 72%);
+}
+.inn-walker-name {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  padding: 0 5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 11px/17px system-ui, sans-serif;
+  border-radius: 6px;
+  color: #fff1c9;
+  background: #170e0bdd;
+  border: 1px solid #ffdc9755;
+}
+.inn-pawn.own .inn-walker-name {
+  color: #211407;
+  background: #ffd17e;
+  border-color: #fff1b8;
+}
+.inn-leap, .inn-stride, .inn-roam .inn-body {
+  position: absolute;
+  display: block;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 94%;
+}
+.inn-roam .inn-body { height: 91%; filter: drop-shadow(0 2px 1px #160b0799); }
+.inn-stride::before, .inn-stride::after {
+  content: "";
+  position: absolute;
+  bottom: 3%;
+  left: 22%;
+  width: 25%;
+  height: 18%;
+  border-radius: 70% 45% 42% 60%;
+  background: radial-gradient(ellipse at 34% 58%, #986341 0%, #693c23 30%, #351b14 70%);
+  border: 2px solid #271412;
+  transform-origin: 50% 0;
+}
+.inn-stride::after { left: 53%; scale: -1 1; }
+.inn-pawn.running .inn-stride { animation: inn-waddle .36s ease-in-out infinite; }
+.inn-pawn.running .inn-stride::before,
+.inn-pawn.running .inn-stride::after { animation: inn-boot .36s ease-in-out infinite; }
+.inn-pawn.running .inn-stride::after { animation-delay: -.18s; }
+.inn-hop { animation: inn-jump .56s var(--hop-delay); }
+.inn-hop::after {
+  content: "";
+  position: absolute;
+  top: 99%;
+  left: 27%;
+  width: 46%;
+  height: 36%;
+  opacity: 0;
+  background:
+    linear-gradient(#ffecaf, transparent) left top / 6% 73%,
+    linear-gradient(#ffecaf, transparent) center top / 6% 100%,
+    linear-gradient(#ffecaf, transparent) right top / 6% 63%;
+  background-repeat: no-repeat;
+  animation: inn-streak .56s var(--hop-delay);
+}
+.inn-pawn:has(.inn-leap.inn-hop)::before { animation: inn-footprint .56s ease-out; }
+@keyframes inn-streak {
+  10% { opacity: 0; transform: scaleY(0); }
+  32% { opacity: .92; transform: scaleY(1); }
+  58% { opacity: 0; transform: translateY(60%) scaleY(.4); }
+}
+@keyframes inn-footprint {
+  46% { transform: scale(.65); opacity: .58; }
+  82% { transform: scale(1.1); }
+}
+@keyframes inn-waddle {
+  0%, 100% { transform: rotate(-7deg); }
+  25%, 75% { transform: translateY(-7%); }
+  50% { transform: rotate(7deg); }
+}
+@keyframes inn-boot {
+  0%, 100% { transform: rotate(32deg) translateY(25%); }
+  50% { transform: rotate(-25deg) translateY(-35%); }
+}
+@keyframes inn-jump {
+  0%, 100% { translate: 0; scale: 1; }
+  10% { translate: 0 6%; scale: 1.12 .84; animation-timing-function: ease-out; }
+  46% { translate: 0 var(--hop-rise); scale: .95 1.1; animation-timing-function: ease-in; }
+  82% { translate: 0 7%; scale: 1.16 .81; }
+  93% { translate: 0 -3%; scale: .98 1.04; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .inn-pawn.running .inn-stride, .inn-pawn.running .inn-stride::before,
+  .inn-pawn.running .inn-stride::after, .inn-hop::after,
+  .inn-pawn:has(.inn-leap.inn-hop)::before { animation: none; }
+  .inn-hop { animation-name: inn-low-jump; }
+  @keyframes inn-low-jump { 50% { translate: 0 -22%; } }
+}

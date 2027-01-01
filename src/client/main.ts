@@ -1,0 +1,1557 @@
+import { io, type Socket } from "socket.io-client";
+import type { PrivatePlayerState, PublicRoomState } from "../shared/game";
+import { privateTable, readEditor, ruleEditor, renderTableRules } from "./privateTable";
+import { FACTION_NAMES, getTeamSize, lockedEvilWin } from "../shared/game";
+import type { VoiceAccess, VoicePolicy } from "../shared/voice";
+import { GameAudio } from "./audio";
+import { bindSoundSettings, closeSoundSettings, soundButton } from "./audioControls";
+import { DialogMotion } from "./dialogMotion";
+import { icon } from "./icons";
+import { portraitMarkup, rolePortraitCell } from "./portraits";
+import { getCompletedQuestDetails } from "./questDetails";
+import { formatRoleKnowledge, formatRoleKnowledgeInfo, formatRoleName, formatRoleText, formatSettlement } from "./roleLabels";
+import "./table-theme.css";
+import "./entry.css";
+import "./court.css";
+import "./dialogs.css";
+import "./mobile-room.css";
+import "./tavernEntry.css";
+import "./tavern.css";
+import { TavernSound } from "./tavernSound";
+import { TavernMotion } from "./tavernMotion";
+import { avatarPicker, bindAvatarPicker, saveAvatar, savedAvatar, webglCanvas } from "./tavernEntry";
+import { playGesture, tavernControls } from "./views/tavern";
+import { GESTURE_COOLDOWN_MS, type TableGesture, type TableMove } from "../shared/tavern";
+import { escapeHtml, getTargetPlayerCount, getTimerRemainingMs } from "./viewHelpers";
+import * as views from "./views";
+import { renderEntry } from "./views/entry";
+import { renderGalleryModal, renderRoleDetailModal, renderRulesModal } from "./views/helpDialogs";
+import { renderDissolveConfirmModal, renderLeaveConfirmModal, renderShareModal, renderSoloModal } from "./views/roomDialogs";
+import { VoiceChat } from "./voice";
+import { CommandRequests } from "./commandRequests";
+import { serverClock } from "./serverClock";
+import { PROTOCOL_VERSION, type ClockReply, type GameAck } from "../shared/protocol";
+import { patchHtml, RenderEvents } from "./domRenderer";
+import { decodeWalk, encodeWalk, type WalkPacket } from "../shared/walkPlan";
+import { restoreView, type TableFrame } from "../shared/tableFrame";
+import { NetworkStateStore } from "./state/networkState";
+import { ServerStateStore, type ClientIdentity } from "./state/serverState";
+import { selectGameViewContext } from "./state/selectors";
+import { UiStateStore } from "./state/uiState";
+
+type Ack = GameAck;
+type Identity = ClientIdentity;
+
+const SESSION_KEY = "awalong-lan-session";
+const RECOVERY_INTERVAL_MS = 1500;
+const STATE_SYNC_TIMEOUT_MS = 3000;
+const REQUEST_ACTIONS: Record<string, string[]> = {
+  "room:create": ["create", "solo-start"], "room:join": ["join"], "room:start": ["start"],
+  "player:setReady": ["ready"], "team:propose": ["propose"], "team:withdraw": ["withdraw"],
+  "vote:submit": ["vote-yes", "vote-no"], "mission:submit": ["mission-success", "mission-fail"],
+  "assassin:choose": ["assassinate", "strike-now"], "room:leave": ["leave-confirm"],
+  "speech:end": ["end-speech"],
+  "room:restart": ["restart"], "room:dissolve": ["dissolve-confirm"],
+};
+// Prefer one persistent WebSocket. Restricted networks can still use HTTP polling.
+const socket: Socket = io({ auth: { lean: 1 }, transports: ["websocket", "polling"], tryAllTransports: true });
+let lean = false;
+const app = document.querySelector<HTMLDivElement>("#app");
+
+const serverState = new ServerStateStore(readSession());
+const landingMode: "create" | "join" = window.location.search.includes("room=") ? "join" : "create";
+const uiState = new UiStateStore(landingMode, { name: "", roomCode: new URLSearchParams(window.location.search).get("room") ?? "", count: "5" });
+const networkState = new NetworkStateStore(socket.connected);
+const gameAudio = new GameAudio((message) => showToast(message));
+if(privateTable) gameAudio.dispose();
+const voice = new VoiceChat({
+  requestAccess: () => new Promise((resolve, reject) => {
+    if (!serverState.identity || !socket.connected) { reject(new Error("游戏连接已断开。")); return; }
+    socket.timeout(7000).emit("voice:join", authPayload(), (error: Error | null, result: Ack & { access?: VoiceAccess }) => {
+      if (error || !result?.ok || !result.access) reject(new Error(result?.error ?? "语音连接超时。"));
+      else resolve(result.access);
+    });
+  }),
+  notify: message => showToast(message),
+  changed: active => gameAudio.setVoiceActive(active),
+});
+const renderEvents = new RenderEvents();
+const listen = renderEvents.listen.bind(renderEvents);
+const dialogMotion = new DialogMotion();
+const animatedDialogs = new WeakSet<HTMLElement>();
+const commands = new CommandRequests(socket, {
+  phaseId: () => serverState.publicState?.phaseId,
+  now: () => serverClock.now(),
+  canSend: () => !serverState.identity || networkState.sessionReady,
+  confirmPhaseChange: request => {
+    if (request.event !== "speech:end") return false;
+    const state = serverState.publicState;
+    const playerId = request.payload.playerId;
+    return state?.phase !== "speech" || state.timer?.speakerId !== playerId;
+  },
+  reconcile: () => { syncClock(); requestStateSync(); },
+  uncertain: () => {
+    if (!networkState.uncertainNotice) showToast("操作结果尚未确认，连接恢复后会继续核对。");
+    networkState.uncertainNotice = true;
+  },
+});
+
+if (!app) throw new Error("App root not found");
+
+const effects = new TavernSound();
+const motion = new TavernMotion(app, pose => {
+  if (!serverState.identity || !networkState.sessionReady || !socket.connected) return;
+  if (lean) {
+    socket.emit("m", encodeWalk(pose));
+    motionSound(serverState.identity.playerId,pose);
+  } else {
+    const { x, y, seated, jump } = pose;
+    socket.timeout(2500).emit("player:move", { ...authPayload(), x, y, seated, jump }, () => {});
+  }
+});
+// Load the game scene only after entering a room.
+let world: import("./three/world").World | undefined;
+let loadingWorld=false;
+let fallbackOnly=false;
+function flatView() {
+  fallbackOnly=true;
+  world?.dispose();
+  world=undefined;
+  render();
+}
+function syncWorld() {
+  const host=app!.querySelector<HTMLElement>(".inn-world");
+  const state=serverState.publicState;
+  const me=serverState.identity?.playerId;
+  if(!host || !state || !me || fallbackOnly || !networkState.serverConnected) return;
+  const stage=app!.querySelector<HTMLElement>(".inn-stage");
+  if(world){
+    try { world.bind(host,stage,me,state.players); }
+    catch(err){ console.warn("3D view unavailable",err); flatView(); }
+  } else if(!loadingWorld && stage) {
+    const canvas = webglCanvas();
+    if (!canvas) return flatView();
+    loadingWorld=true;
+    void import("./three/world").then(({World})=>{
+      if(!app!.querySelector(".inn-world"))return;
+      world=new World(motion,flatView,canvas,effects);
+      syncWorld();
+    }).catch(err=>{console.warn("3D view unavailable",err);flatView();})
+      .finally(()=>{loadingWorld=false;});
+  }
+}
+function motionSound(id:string,pose:{jump:boolean;dash?:boolean}) {
+  for (const key of ["jump","dash"] as const) {
+    if (!pose[key]) continue;
+    if (world) world.play(id,key);
+    else effects.play(key);
+  }
+}
+
+let gestureAvailableAt = 0;
+socket.on("m", (seat: number, packet: WalkPacket) => {
+  const playerId = serverState.publicState?.players[seat]?.id;
+  if (!playerId) return;
+  const pose = decodeWalk(packet);
+  motion.receive({ playerId, ...pose });
+  motionSound(playerId,pose);
+});
+socket.on("table:move", (pose: TableMove) => {
+  motion.receive(pose);
+  motionSound(pose.playerId,pose);
+});
+socket.on("table:gesture", (event: TableGesture) => {
+  playGesture(app, event);
+  world?.gesture(event);
+  if (world) world.play(event.playerId,event.gesture);
+  else effects.play(event.gesture);
+});
+
+window.addEventListener("pointerdown", () => gameAudio.unlock(), { capture: true });
+window.addEventListener("keydown", () => gameAudio.unlock(), { capture: true });
+window.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  const close = document.querySelector<HTMLElement>(".role-reveal-overlay .modal-close") ?? app?.querySelector<HTMLElement>(".modal-content .modal-close");
+  close?.click();
+  if (!close && uiState.roleConfigurationExpanded) {
+    uiState.roleConfigurationExpanded = false;
+    render();
+  } else if (!close && uiState.mobileView !== "table") {
+    uiState.mobileView = "table";
+    render();
+  }
+});
+window.addEventListener("pagehide", () => { commands.cancel(); voice.dispose(); gameAudio.dispose(); });
+let lastTableProbe=0;
+function checkClosedTable(){
+  if(!privateTable || Date.now()-lastTableProbe<3000)return;lastTableProbe=Date.now();
+  void fetch("/",{method:"HEAD",cache:"no-store",credentials:"same-origin"}).then(r=>{if(r.status===503&&r.headers.get("X-Avalon-Closed")==="1")window.location.replace("/");}).catch(()=>{});
+}
+document.addEventListener?.("visibilitychange", () => {
+  if(privateTable && document.hidden){uiState.hidePrivateRole=true;render();}
+  if (document.visibilityState === "visible") {
+    if (!socket.connected) checkClosedTable();
+    syncClock(true);
+    if (!lean || !networkState.sessionReady) requestStateSync();
+  }
+});
+socket.on("server:hello", (hello: { protocolVersion?: number; lean?: boolean }) => {
+  lean = !!hello.lean;
+  if (hello.protocolVersion !== PROTOCOL_VERSION) window.location.reload();
+});
+
+socket.on("table:closed",()=>window.location.replace("/"));
+socket.on("connect", () => {
+  const wasDisconnected = !!serverState.publicState && !networkState.serverConnected;
+  networkState.markConnected();
+  syncClock(true);
+
+  if (serverState.identity) {
+    networkState.sessionReady = false;
+    if (networkState.pendingActions.has("room:rejoin")) {
+      // The previous reconnect attempt may still be waiting for an ack. Keep
+      // its idempotent request and retry it on the fresh socket instead of
+      // letting the duplicate-event guard leave the session locked.
+      commands.retry("room:rejoin");
+      render();
+      return;
+    }
+    emitAck("room:rejoin", authPayload(), (ack) => {
+      if (!ack.ok) {
+        if (ack.code === "UNCONFIRMED" && networkState.sessionReady) return;
+        if (isSessionInvalid(ack.error ?? "", ack.code)) leaveLocal(ack.error);
+        else showToast(ack.error ?? "重连尚未确认，正在继续核对。");
+      } else {
+        networkState.sessionReady = true;
+        if (wasDisconnected) {
+          showToast("已重新连接", "success");
+        }
+        ensureView();
+        commands.resume();
+        render();
+      }
+    });
+  } else {
+    networkState.sessionReady = true;
+    commands.resume();
+    render();
+  }
+});
+
+socket.on("disconnect", (reason) => {
+  motion.reset();
+  lean = false;
+  networkState.clockGeneration++;
+  networkState.clockInFlight = false;
+  networkState.markDisconnected();
+  networkState.showReconnectingIndicator = false;
+  if (reason === "io server disconnect") {
+    showToast("连接已断开");
+  }
+  render();
+});
+
+socket.on("access:required", () => window.location.reload());
+
+socket.on("connect_error", (error) => {
+  checkClosedTable();
+  if ((error as Error & { data?: { code?: string } })?.data?.code === "ACCESS_REQUIRED") {
+    window.location.reload();
+    return;
+  }
+  networkState.markDisconnected();
+  networkState.reconnectAttempts += 1;
+
+  if (networkState.reconnectAttempts >= 3 && !networkState.showReconnectingIndicator) {
+    networkState.showReconnectingIndicator = true;
+    render();
+  }
+});
+
+socket.on("room:frame", (frame: TableFrame) => {
+  const view = restoreView(frame, serverState.publicState, serverState.privateState);
+  if (!view) { requestStateSync(); return; }
+  receiveState(view.room, view.personal);
+});
+
+// The previous server sends the public and personal views separately.
+socket.on("room:state", (state: PublicRoomState) => receiveState(state));
+function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
+  const previousState = serverState.publicState;
+  const applied = serverState.applyPublic(state);
+  if (!applied.accepted) return;
+  const personalUpdate = personal && serverState.applyPrivate(personal);
+  // Entry snapshots can arrive before the join ack; defer their UI effects.
+  if (!serverState.identity) return;
+  if (!state.players.some(player => player.id === serverState.identity?.playerId)) { render(); return; }
+  const stateChanged = applied.changed;
+  const wasRecovering = applied.wasRecovering;
+  if (previousState?.phaseId !== state.phaseId) uiState.mobileView = "table";
+
+  // Rejoining a finished game must not replay its victory animation.
+  if (!previousState) {
+    if (state.phase === "result" && state.winner) {
+      uiState.lastGameResultKey = `${state.roomCode}:${state.winner}:${state.winnerReason}`;
+    }
+  }
+
+  maybeShowGameResult(state);
+  commands.phaseChanged();
+  if (state.recovery || state.phase !== "reveal") document.querySelector(".role-reveal-overlay")?.remove();
+  if (state.phase !== "assassin") uiState.pendingAssassinTarget = null;
+  if (state.phase === "lobby") uiState.lastGameResultKey = "";
+  reconcilePendingTeam(state);
+  // A withdrawal goes directly back to the same leader, without a vote result.
+  if (state.phase === "team" && (previousState?.phase === "vote" || previousState?.phase === "mission")
+    && previousState.leaderId === state.leaderId && previousState.questIndex === state.questIndex
+    && previousState.rejectCount === state.rejectCount && !state.proposal.length) {
+    if (state.leaderId === serverState.identity.playerId) uiState.pendingTeam = new Set(previousState.proposal);
+    showToast("队长已撤销车队，重新组队。");
+  }
+  if (state.phase === "lobby") {
+    uiState.expandedVoteRecords.clear();
+    uiState.rulesPlayerCount = getTargetPlayerCount(state);
+  }
+  if (stateChanged || personalUpdate?.changed) render();
+  if ((wasRecovering || (personalUpdate && !personalUpdate.hadRole)) &&
+      !state.recovery && state.phase === "reveal" && serverState.privateState?.role) {
+    showRoleReveal(serverState.privateState);
+  }
+}
+
+socket.on("player:privateState", (state: PrivatePlayerState) => {
+  const { accepted, changed: stateChanged, hadRole } = serverState.applyPrivate(state);
+  if (!accepted || !serverState.identity) return;
+
+  if (!hadRole && state.role && serverState.publicState?.phase === "reveal" && !serverState.publicState.recovery) {
+    showRoleReveal(state);
+  } else if (stateChanged) {
+    render();
+  }
+});
+
+socket.on("room:removed", (payload: { message?: string }) => {
+  leaveForced(payload.message ?? "你已被移出房间。");
+});
+
+socket.on("room:dissolved", (payload: { message?: string }) => {
+  leaveForced(payload.message ?? "房间已解散。");
+});
+
+socket.on("voice:policy", (policy: VoicePolicy) => voice.setPolicy(policy));
+
+// The server pushes changes before acknowledging a command. Only retry a failed
+// rejoin here. A small clock reply doubles as a check for missed room revisions.
+window.setInterval(() => {
+  if (!document.hidden && !networkState.sessionReady && !networkState.pendingActions.has("room:rejoin")) requestStateSync();
+}, RECOVERY_INTERVAL_MS);
+window.setInterval(() => {
+  if (!document.hidden && serverState.identity) syncClock();
+}, 60_000);
+
+function syncClock(force = false): void {
+  if (force) { networkState.clockGeneration++; networkState.clockInFlight = false; serverClock.forgetSamples(); }
+  if (!socket.connected || networkState.clockInFlight) return;
+  networkState.clockInFlight = true;
+  const generation = ++networkState.clockGeneration;
+  const sent = performance.now();
+  const timer = window.setTimeout(() => { if (generation === networkState.clockGeneration) networkState.clockInFlight = false; }, 5000);
+  socket.emit("clock:sync", {}, (reply?: ClockReply) => {
+    if (generation !== networkState.clockGeneration) return;
+    window.clearTimeout(timer);
+    networkState.clockInFlight = false;
+    if (reply && serverClock.sample(sent, reply)) {
+      updateTimerDisplay();
+      commands.resume();
+      if (reply.revision !== undefined && reply.revision > (serverState.publicState?.revision ?? -1)) requestStateSync();
+    }
+  });
+}
+
+let timerAnimationFrame: number | null = null;
+function scheduleTimerUpdate(): void {
+  if (timerAnimationFrame !== null) return;
+
+  function updateLoop(): void {
+    updateTimerDisplay();
+    timerAnimationFrame = window.requestAnimationFrame(updateLoop);
+  }
+
+  timerAnimationFrame = window.requestAnimationFrame(updateLoop);
+}
+
+scheduleTimerUpdate();
+render();
+
+function showPageTransition(callback: () => void): void {
+  const transition = document.createElement("div");
+  transition.className = "page-transition";
+  document.body.appendChild(transition);
+
+  setTimeout(() => {
+    callback();
+    transition.classList.add("leaving");
+    setTimeout(() => {
+      transition.remove();
+    }, 650);
+  }, 520);
+}
+
+function leaveForced(message: string): void {
+  leaveLocal(message);
+}
+
+function leaveLocal(message?: string): void {
+  commands.cancel();
+  networkState.pendingActions.clear();
+  closeSoundSettings();
+  document.querySelectorAll(".role-reveal-overlay, .mission-result-overlay, .game-result-overlay").forEach(overlay => overlay.remove());
+  clearSession();
+  serverState.clear();
+  uiState.resetSessionView();
+  uiState.lastGameResultKey = "";
+  render();
+  if (message) showToast(message);
+}
+
+function instantStrike(): string {
+  const state = serverState.publicState;
+  const priv = serverState.privateState;
+  if (!state?.tableRules || state.recovery || !priv?.canAssassinate || priv.role !== "assassin" ||
+      lockedEvilWin(state) || ["lobby", "assassin", "result"].includes(state.phase)) return "";
+  return `<div class="instant-strike" data-render-key="strike:${state.phaseId}">
+    <select aria-label="刺杀目标" data-strike-target>
+      <option value="">选择刺杀目标</option>
+      ${state.players.filter(p => p.id !== priv.playerId).map(p =>
+        `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("")}
+    </select>
+    <button class="btn btn-danger" data-action="strike-now">${icon("target",16)}立即刺杀</button>
+  </div>`;
+}
+
+function bindInstantStrike(root: HTMLElement) {
+  const select = root.querySelector<HTMLSelectElement>("[data-strike-target]");
+  const button = root.querySelector<HTMLButtonElement>("[data-action='strike-now']");
+  if (!select || !button) return;
+  button.onclick = () => {
+    const target = serverState.publicState?.players.find(p => p.id === select.value);
+    if (!target) { select.focus(); showToast("请先选择刺杀目标"); return; }
+    if (!serverState.privateState?.canAssassinate || !ensureServerConnected()) return;
+    if (!window.confirm(`立即刺杀「${target.name}」并结束本局？命中梅林反方胜，选错正方胜。`)) return;
+    emitAck("assassin:choose", { ...authPayload(), targetId: target.id }, ackToast);
+  };
+}
+
+function showRoleReveal(state: PrivatePlayerState): void {
+  const sideClass = state.side === "good" ? "good" : state.side === "evil" ? "evil" : "";
+
+  document.querySelector(".role-reveal-overlay")?.remove();
+  const remainingMs = getTimerRemainingMs(serverState.publicState?.timer?.deadline ?? serverClock.now());
+  const overlay = document.createElement("div");
+  overlay.className = "role-reveal-overlay";
+  overlay.innerHTML = `
+    <div class="role-reveal-card ${sideClass}">
+      ${state.role ? `<div class="identity-art">${portraitMarkup(rolePortraitCell(state.role, state.servantVariant), "reveal-art")}<div class="identity-seal">${icon("shield", 70)}</div></div>` : ""}
+      <div class="reveal-copy">
+        <p>你的身份</p>
+        <h2 class="role-name-reveal">${escapeHtml(formatRoleName(state.roleName))}</h2>
+        <div class="role-side-badge ${sideClass}">${FACTION_NAMES[state.side ?? "good"]}</div>
+        <p>${escapeHtml(state.knowledgeInfo && serverState.publicState ? formatRoleKnowledgeInfo(state.knowledgeInfo, serverState.publicState.players) : formatRoleKnowledge(state.knowledge))}</p>
+        ${instantStrike()}
+        <div class="identity-countdown"><span>身份揭晓</span><strong data-phase-countdown>${Math.ceil(remainingMs / 1000)} 秒</strong></div>
+        <div class="identity-progress"><div data-phase-progress style="width:100%"></div></div>
+      </div>
+    </div>
+  `;
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-label", "你的身份");
+  document.body.appendChild(overlay);
+  bindInstantStrike(overlay);
+  window.setTimeout(() => overlay.remove(), remainingMs);
+  render();
+}
+
+
+
+function render(): void {
+  renderEvents.reset();
+  const identity = serverState.identity;
+  const publicState = serverState.publicState;
+  gameAudio.update(identity ? publicState : null, identity?.playerId ?? null, networkState.serverConnected);
+  voice.updateContext(identity && publicState ? identity.roomCode : null, networkState.serverConnected);
+  if (!identity || !publicState) {
+    renderLanding();
+    return;
+  }
+
+  const me = publicState.players.find((player) => player.id === identity?.playerId);
+  if (!me) {
+    clearSession();
+    gameAudio.update(null, null, networkState.serverConnected);
+    renderLanding();
+    return;
+  }
+
+  renderGame(me.id);
+}
+
+function renderLanding(): void {
+  world?.dispose();
+  world=undefined;
+  patchHtml(app!, renderEntry({
+    landingMode: uiState.landingMode, landingDraft: uiState.landingDraft, hasPreviousSession: !!serverState.identity, soundControls: privateTable ? "" : soundButton(gameAudio, "icon-btn"),
+    dialogs: {
+      rules: uiState.showRulesModal ? renderRulesModal(uiState.rulesPlayerCount) : "",
+      gallery: uiState.showGalleryModal ? renderGalleryModal(uiState.gallerySide, uiState.galleryRole) : "",
+      detail: uiState.showRoleDetailModal && uiState.selectedRoleForDetail ? renderRoleDetailModal(uiState.selectedRoleForDetail) : "",
+      solo: uiState.showSoloModal ? renderSoloModal(uiState.soloPlayerCount) : "",
+      share: uiState.showShareModal && serverState.publicState ? renderShareModal(serverState.publicState.roomCode, getShareLinks()) : "",
+      dissolve: uiState.showDissolveConfirm ? renderDissolveConfirmModal() : "",
+    },
+  }));
+  bindLandingActions();
+  if(privateTable && networkState.serverConnected && !serverState.identity){
+    const name=sessionStorage.getItem("avalon-first-nickname");
+    if(name){sessionStorage.removeItem("avalon-first-nickname");const el=app!.querySelector<HTMLInputElement>("#nameInput");if(el){el.value=name;app!.querySelector<HTMLButtonElement>("[data-action=create]")?.click();}}
+  }
+}
+
+function renderGame(myId: string): void {
+  const state = serverState.publicState!;
+  if (uiState.selectedQuestForDetail !== null && !getCompletedQuestDetails(state, uiState.selectedQuestForDetail)) uiState.selectedQuestForDetail = null;
+
+  const lobby = state.phase === "lobby";
+  const result = state.phase === "result";
+  const me = state.players.find(player => player.id === myId)!;
+  const playing = !result && (state.recovery || !["missionResult", "proposalResult"].includes(state.phase));
+  const canWithdraw = !state.recovery && state.leaderId === myId && serverState.privateState?.canWithdraw &&
+    (state.phase === "vote" || (state.phase === "mission" && !state.missionSubmitted.length && state.history.at(-1)?.forced));
+  if (!lobby) uiState.showWardrobe = false;
+  patchHtml(app!, `
+    <div class="game-container inn-room" ${fallbackOnly?"data-flat":""} data-render-key="game:${state.roomCode}" data-phase="${state.phase}" data-phase-id="${state.phaseId}">
+      ${renderConnectionStatus()}
+      <div class="inn-world" aria-hidden="true" data-render-key="world"></div>
+      <header class="inn-header" data-render-key="header">
+        <div class="inn-logo">${icon("tavern", 26)}<strong>阿瓦隆酒馆</strong>
+          ${privateTable ? "" : `<small>${escapeHtml(state.roomCode)}</small>`}
+        </div>
+        <nav class="room-tabs inn-nav" aria-label="房间视图">
+          <button data-view="table" aria-pressed="${uiState.mobileView === "table"}">${icon("crown")}${result ? "结算" : "圆桌"}</button>
+          <button data-view="identity" aria-pressed="${uiState.mobileView === "identity"}">${icon("shield")}${lobby ? "配置" : "身份"}</button>
+          <button data-view="records" aria-pressed="${uiState.mobileView === "records"}">${icon("users")}${lobby ? "玩家" : "记录"}</button>
+        </nav>
+        <div class="inn-tools">
+          ${lobby ? `<button class="inn-change" data-action="wardrobe" title="换造型" aria-label="换造型">${icon("shirt",19)}<span>换造型</span></button>` : ""}
+          ${privateTable?"":'<button class="icon-btn" data-action="show-share" title="分享房间" aria-label="分享房间">'+icon("share")+'</button>'}
+          <button class="icon-btn" data-action="show-rules" title="游戏规则" aria-label="游戏规则">${icon("rules",20)}</button>
+          <button class="icon-btn" data-action="show-gallery" title="角色典藏馆" aria-label="角色典藏馆">${icon("gallery",20)}</button>
+          ${privateTable ? `<button class="icon-btn" data-action="effects" aria-pressed="${effects.enabled}" title="${effects.enabled ? "关闭" : "开启动作"}音效" aria-label="动作音效">${icon(effects.enabled ? "volume" : "muted",20)}</button>` : soundButton(gameAudio, "icon-btn")}
+          ${privateTable?"":voice.headerButton()}
+          <button class="icon-btn" data-action="leave" title="离开房间" aria-label="离开房间">${icon("leave",20)}</button>
+        </div>
+      </header>
+      <main class="inn-main" data-render-key="workspace" data-mobile-view="${uiState.mobileView}">
+        <aside class="inn-book inn-identity" data-render-key="identity">
+          ${lobby && state.tableRules ? ruleEditor(state.tableRules, me.isHost) : ""}
+          ${state.phase === "assassin" ? "" : renderRoleConfiguration(state)}
+          ${renderRolePanel()}
+          ${state.phase === "assassin" ? views.renderDisclosedRoles(state) : ""}
+        </aside>
+        <section class="inn-play">
+          ${lobby ? "" : `<div class="inn-quests">
+            <strong class="good-text">${FACTION_NAMES.good} <b>${state.score.success}</b></strong>
+            ${renderQuestTrack()}
+            <strong class="evil-text"><b>${state.score.fail}</b> ${FACTION_NAMES.evil}</strong>
+          </div>`}
+          ${renderRoundTable(myId)}
+          <aside class="inn-actions" data-render-key="actions">
+            ${!playing && !result ? renderTimerBanner() : ""}
+            ${renderActionPanel(myId)}
+            ${state.phase === "reveal" ? "" : instantStrike()}
+            ${canWithdraw ? `<button class="btn btn-secondary" data-action="withdraw" title="撤回提案并清空本次选票">${icon("restart")}撤销车队</button>` : ""}
+          </aside>
+          ${playing ? tavernControls() : ""}
+          ${playing ? '<p class="inn-shortcuts"><kbd>WASD</kbd> 移动　 <kbd>Shift</kbd> 冲刺　 <kbd>空格</kbd> 跳跃　 <kbd>R</kbd> 回座<span class="orbit-hint">　拖动转视角 · 点地面移动</span></p>' : ""}
+        </section>
+        <aside class="inn-book inn-records" data-render-key="records">
+          ${lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
+          ${lobby && me.isHost ? `<button class="btn btn-danger" data-action="dissolve">${state.tableRules?"清空圆桌":"解散房间"}</button>` : ""}
+        </aside>
+      </main>
+    </div>
+    ${uiState.showWardrobe ? `<div class="modal-overlay" data-action="close-modal"><section class="modal-content inn-wardrobe" data-modal-panel>
+      <div class="modal-header"><h2>换个造型</h2><button class="modal-close" data-action="close-modal">${icon("close")}</button></div>
+      <div class="modal-body">${avatarPicker(me.avatar ?? savedAvatar())}</div></section></div>` : ""}
+    ${uiState.showRulesModal ? (state.tableRules ? renderTableRules(state.tableRules) : renderRulesModal(uiState.rulesPlayerCount)) : ""}
+    ${uiState.showGalleryModal ? renderGalleryModal(uiState.gallerySide, uiState.galleryRole) : ""}
+    ${uiState.showShareModal ? renderShareModal(state.roomCode, getShareLinks(), privateTable) : ""}
+    ${uiState.showDissolveConfirm ? renderDissolveConfirmModal() : ""}
+    ${uiState.showLeaveConfirm ? renderLeaveConfirmModal(state.roomCode) : ""}
+    ${uiState.showRoleDetailModal && uiState.selectedRoleForDetail ? renderRoleDetailModal(uiState.selectedRoleForDetail) : ""}
+    ${uiState.selectedQuestForDetail !== null ? renderQuestDetailModal(uiState.selectedQuestForDetail) : ""}
+  `);
+
+  if (networkState.serverConnected) motion.sync(myId, state.players);
+  syncWorld();
+  bindGameActions(myId);
+  bindInstantStrike(app!);
+  voice.bind(app!, renderEvents.signal);
+  voice.refresh();
+  for (const event of networkState.pendingActions) disableActionButtons(event);
+}
+
+function renderRoleConfiguration(state: PublicRoomState): string {
+  return views.renderRoleConfiguration(selectGameViewContext(serverState, uiState, networkState), state);
+}
+
+function renderQuestTrack(): string {
+  return views.renderQuestTrack(selectGameViewContext(serverState, uiState, networkState));
+}
+
+function renderConnectionStatus(): string {
+  if (!networkState.showReconnectingIndicator && networkState.serverConnected) return "";
+
+  if (networkState.showReconnectingIndicator && !networkState.serverConnected) {
+    return `
+      <div class="connection-status reconnecting">
+        <span class="status-icon">⚠️</span>
+        <span class="status-text">正在重连服务器...</span>
+        <span class="status-attempt">(尝试 ${networkState.reconnectAttempts})</span>
+      </div>
+    `;
+  }
+
+  return "";
+}
+
+function renderTimerBanner(): string {
+  const publicState = serverState.publicState;
+  const timer = publicState?.timer;
+  if (!timer) return "";
+  const remainingMs = getTimerRemainingMs(timer.deadline);
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const progress = Math.max(0, Math.min(100, (remainingMs / timer.durationMs) * 100));
+  const isUrgent = remainingMs <= 10_000 && !["reveal", "proposalResult", "missionResult"].includes(timer.kind);
+  const speaker = timer.speakerId ? publicState?.players.find((player) => player.id === timer.speakerId) : null;
+  const label = timer.kind === "speech" && speaker ? `${speaker.name} 发言` : timer.label;
+
+  return `
+    <div class="game-timer ${isUrgent ? "urgent" : ""}" data-timer-deadline="${timer.deadline}" data-timer-duration="${timer.durationMs}">
+      <div class="game-timer-main">
+        <span class="game-timer-label">${escapeHtml(label)}</span>
+        <span class="game-timer-time">${formatTimerSeconds(remainingSeconds)}</span>
+      </div>
+      <div class="game-timer-track">
+        <div class="game-timer-fill" style="width: ${progress}%"></div>
+      </div>
+    </div>
+  `;
+}
+
+function updateTimerDisplay(): void {
+  const timer = serverState.publicState?.timer;
+  const element = document.querySelector<HTMLElement>(".game-timer");
+  if (!timer || !element) return;
+
+  const remainingMs = getTimerRemainingMs(timer.deadline);
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const progress = Math.max(0, Math.min(100, (remainingMs / timer.durationMs) * 100));
+  element.classList.toggle("urgent", remainingMs <= 10_000 && !["reveal", "proposalResult", "missionResult"].includes(timer.kind));
+  element.querySelector<HTMLElement>(".game-timer-time")!.textContent = formatTimerSeconds(remainingSeconds);
+  element.querySelector<HTMLElement>(".game-timer-fill")!.style.width = `${progress}%`;
+  document.querySelectorAll<HTMLElement>("[data-phase-countdown]").forEach(label => { label.textContent = `${remainingSeconds} 秒`; });
+  document.querySelectorAll<HTMLElement>("[data-phase-progress]").forEach(bar => { bar.style.width = `${progress}%`; });
+}
+
+
+function formatTimerSeconds(seconds: number): string {
+  const safeSeconds = Math.max(0, seconds);
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainder = safeSeconds % 60;
+  return `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
+function renderRoundTable(myId: string): string {
+  return views.renderRoundTable(selectGameViewContext(serverState, uiState, networkState), myId, renderTimerBanner());
+}
+
+function renderRolePanel(): string {
+  return views.renderRolePanel(selectGameViewContext(serverState, uiState, networkState));
+}
+
+function renderLobbyRoster(myId: string): string {
+  return views.renderLobbyRoster(selectGameViewContext(serverState, uiState, networkState), myId);
+}
+
+function renderActionPanel(myId: string): string {
+  return views.renderActionPanel(selectGameViewContext(serverState, uiState, networkState), myId);
+}
+
+function renderHistoryPanel(): string {
+  return views.renderHistoryPanel(selectGameViewContext(serverState, uiState, networkState));
+}
+
+
+function renderQuestDetailModal(questIndex: number): string {
+  return views.renderQuestDetailModal(selectGameViewContext(serverState, uiState, networkState), questIndex);
+}
+
+function bindLandingActions(): void {
+  bindAvatarPicker(app!, renderEvents.signal);
+  listen(app!.querySelector("#seat-form"), "submit", event => {
+    event.preventDefault();
+    app!.querySelector<HTMLButtonElement>("[data-action=create]")?.click();
+  });
+  app!.querySelectorAll<HTMLInputElement>("#nameInput, #joinNameInput").forEach(input => {
+    listen(input, "input", () => { uiState.landingDraft.name = input.value; });
+  });
+  listen(app!.querySelector<HTMLInputElement>("#roomInput"), "input", event => {
+    uiState.landingDraft.roomCode = (event.target as HTMLInputElement).value;
+  });
+  app!.querySelectorAll<HTMLInputElement>("[name=playerCount]").forEach(input => {
+    listen(input, "change", () => { uiState.landingDraft.count = input.value; });
+  });
+  app!.querySelectorAll<HTMLButtonElement>("[data-random-name]").forEach(button => {
+    listen(button, "click", () => {
+      const pick = (letters: string) => letters[Math.floor(Math.random() * letters.length)];
+      uiState.landingDraft.name = pick("星青长北云暮江月凌夜") + pick("河禾风辰舟雪岚霜川影");
+      render();
+    });
+  });
+  app!.querySelectorAll<HTMLElement>("[data-entry-mode]").forEach(button => {
+    listen(button, "click", () => {
+      uiState.landingMode = button.dataset.entryMode === "join" ? "join" : "create";
+      render();
+    });
+  });
+  listen(app!.querySelector("[data-action='create']"), "click", () => {
+    const name = requireInput("#nameInput", "请输入你的名字");
+    if (!name) return;
+    const targetPlayerCount = readNumberInput("[name=playerCount]:checked", 5);
+    emitAck("room:create", { name, targetPlayerCount, avatar: savedAvatar() }, (ack) => {
+      const { roomCode, playerId, sessionToken } = ack;
+      if (ack.ok && roomCode && playerId && sessionToken) {
+        showPageTransition(() => {
+          setIdentity({ roomCode, playerId, sessionToken, name });
+        });
+      } else {
+        showToast(ack.error ?? "创建房间失败");
+      }
+    });
+  });
+
+  listen(app!.querySelector("[data-action='join']"), "click", () => {
+    const name = readInput("#joinNameInput");
+    const roomCode = readInput("#roomInput").toUpperCase();
+    if (!name && !roomCode) {
+      showToast("请输入你的名字和房间代码");
+      app!.querySelector<HTMLInputElement>("#joinNameInput")?.focus();
+      return;
+    }
+    if (!name) {
+      showToast("请输入你的名字");
+      app!.querySelector<HTMLInputElement>("#joinNameInput")?.focus();
+      return;
+    }
+    if (!roomCode) {
+      showToast("请输入房间代码");
+      app!.querySelector<HTMLInputElement>("#roomInput")?.focus();
+      return;
+    }
+    emitAck("room:join", { roomCode, name, avatar: savedAvatar() }, (ack) => {
+      const joinedRoomCode = ack.roomCode;
+      const { playerId, sessionToken } = ack;
+      if (ack.ok && joinedRoomCode && playerId && sessionToken) {
+        showPageTransition(() => {
+          setIdentity({ roomCode: joinedRoomCode, playerId, sessionToken, name });
+        });
+      } else {
+        showToast(ack.error ?? "加入房间失败");
+      }
+    });
+  });
+
+  listen(app!.querySelector("[data-action='rejoin']"), "click", () => {
+    if (!serverState.identity) return;
+    showPageTransition(() => {
+      emitAck("room:rejoin", authPayload(), (ack) => {
+        if (!ack.ok) {
+          if (isSessionInvalid(ack.error ?? "", ack.code)) leaveLocal(ack.error);
+          else showToast(ack.error ?? "重连尚未确认，请稍后重试。");
+        } else {
+          networkState.sessionReady = true;
+          commands.resume();
+          ensureView();
+          render();
+        }
+      });
+    });
+  });
+
+  listen(app!.querySelector("[data-action='show-rules']"), "click", () => {
+    uiState.showRulesModal = true;
+    render();
+  });
+
+  listen(app!.querySelector("[data-action='show-gallery']"), "click", () => {
+    uiState.showGalleryModal = true;
+    render();
+  });
+
+  listen(app!.querySelector("[data-action='show-share']"), "click", () => {
+    uiState.showShareModal = true;
+    render();
+  });
+
+  bindSoundSettings(app!, gameAudio, renderEvents.signal);
+
+  listen(app!.querySelector("[data-action='solo']"), "click", () => {
+    uiState.soloPlayerCount = Number(uiState.landingDraft.count);
+    uiState.showSoloModal = true;
+    render();
+  });
+
+  listen(app!.querySelector("[data-action='solo-start']"), "click", () => {
+    const name = uiState.landingDraft.name.trim() || "测试玩家";
+    const targetPlayerCount = uiState.soloPlayerCount;
+    emitAck("room:create", { name, targetPlayerCount, avatar: savedAvatar() }, (ack) => {
+      const { roomCode, playerId, sessionToken } = ack;
+      if (ack.ok && roomCode && playerId && sessionToken) {
+        uiState.showSoloModal = false;
+        render();
+        const hostAuth = {
+          roomCode,
+          playerId,
+          sessionToken,
+        };
+        showPageTransition(() => {
+          setIdentity({ roomCode, playerId, sessionToken, name });
+          emitAck("room:addAI", { ...hostAuth, count: targetPlayerCount - 1 }, (botAck) => {
+            if (!botAck.ok) {
+              showToast(botAck.error ?? "添加 AI 失败");
+              return;
+            }
+            emitAck("room:start", hostAuth, ackToast);
+          });
+        });
+      } else {
+        showToast(ack.error ?? "创建失败");
+      }
+    });
+  });
+
+  bindModalActions();
+}
+
+function bindGameActions(myId: string): void {
+  const priv = serverState.privateState;
+  app!.querySelectorAll<HTMLButtonElement>(".room-tabs [data-view]").forEach(button => listen(button, "click", () => {
+    const view = button.dataset.view;
+    if (view !== "table" && view !== "identity" && view !== "records") return;
+    uiState.mobileView = view;
+    render();
+    window.scrollTo(0, 0);
+  }));
+
+  listen(app!.querySelector("[data-action='effects']"), "click", async () => {
+    try {
+      await effects.toggle();
+      render();
+    } catch {
+      showToast("当前浏览器无法播放动作音效。");
+    }
+  });
+  listen(app!.querySelector("[data-action='wardrobe']"), "click", () => {
+    uiState.showWardrobe = true;
+    render();
+  });
+  bindAvatarPicker(app!, renderEvents.signal, avatar => {
+    if (!ensureServerConnected()) return;
+    emitAck("player:avatar", { ...authPayload(), avatar }, ack => {
+      if (ack.ok) {
+        saveAvatar(avatar);
+        uiState.showWardrobe = false;
+      } else ackToast(ack);
+      render();
+    });
+  });
+  app!.querySelectorAll<HTMLButtonElement>("[data-gesture]").forEach(button => listen(button, "click", () => {
+    if (!ensureServerConnected() || performance.now() < gestureAvailableAt) return;
+    gestureAvailableAt = performance.now() + GESTURE_COOLDOWN_MS;
+    button.blur();
+    const controls = button.parentElement!;
+    controls.classList.add("cooling");
+    window.setTimeout(() => controls.classList.remove("cooling"), GESTURE_COOLDOWN_MS);
+    const payload = { ...(lean ? {} : authPayload()), gesture: button.dataset.gesture };
+    socket.timeout(3000).emit(lean ? "g" : "player:gesture", payload, (err: Error | null, ack: Ack) => {
+      if (err) showToast("动作没发出去，请重试。");
+      else if (!ack?.ok) ackToast(ack);
+    });
+  }));
+  listen(app!.querySelector("[data-action='withdraw']"), "click", () => {
+    if (!priv?.canWithdraw || !ensureServerConnected()) return;
+    emitAck("team:withdraw", authPayload(), ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='toggle-private']"), "click", () => {
+    uiState.hidePrivateRole = !uiState.hidePrivateRole;
+    render();
+  });
+
+  app!.querySelectorAll("[data-action='show-share']").forEach(button => listen(button, "click", () => {
+    uiState.showShareModal = true;
+    render();
+  }));
+
+  listen(app!.querySelector("[data-action='show-rules']"), "click", () => {
+    uiState.showRulesModal = true;
+    render();
+  });
+
+  listen(app!.querySelector("[data-action='show-gallery']"), "click", () => {
+    uiState.showGalleryModal = true;
+    render();
+  });
+
+  bindSoundSettings(app!, gameAudio, renderEvents.signal);
+
+  listen(app!.querySelector("[data-action='show-own-role']"), "click", () => {
+    showOwnRoleDetail();
+  });
+
+  listen(app!.querySelector("[data-action='show-own-role']"), "keydown", (event) => {
+    const keyboardEvent = event as KeyboardEvent;
+    if (keyboardEvent.key !== "Enter" && keyboardEvent.key !== " ") return;
+    keyboardEvent.preventDefault();
+    showOwnRoleDetail();
+  });
+
+  listen(app!.querySelector("[data-action='leave']"), "click", () => {
+    uiState.showLeaveConfirm = true;
+    render();
+  });
+  listen(app!.querySelector("[data-action='leave-confirm']"), "click", () => {
+    if (!serverState.identity) return;
+    if (!ensureServerConnected()) return;
+    const payload = authPayload();
+    emitAck("room:leave", payload, (ack) => {
+      if (ack.ok) {
+        leaveLocal("已离开房间。");
+        return;
+      }
+      showToast(ack.error ?? "离开房间失败");
+      requestStateSync(true);
+      render();
+    });
+  });
+
+  listen(app!.querySelector("[data-action='start']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("room:start", authPayload(), ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='ready']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    const me = serverState.publicState!.players.find((player) => player.id === myId);
+    if (!me) return;
+    const nextReady = !me.ready;
+    emitAck("player:setReady", { ...authPayload(), ready: nextReady }, (ack) => {
+      if (!ack.ok) {
+        showToast(ack.error ?? "准备失败");
+      }
+    });
+  });
+
+  listen(app!.querySelector("[data-private-save]"),"click",()=>{try{const n=serverState.publicState!.targetPlayerCount;emitAck("room:setPlayerCount",{...authPayload(),targetPlayerCount:n,tableRules:readEditor(n)},ackToast);}catch(e){showToast(e instanceof Error?e.message:"规则不正确");}});
+  listen(app!.querySelector("#private-custom"),"input",()=>{const el=app!.querySelector<HTMLSelectElement>("#private-preset");if(el)el.value="custom";});
+  listen(app!.querySelector("#lobbyPlayerCount"), "change", (event) => {
+    if (!ensureServerConnected()) {
+      render();
+      return;
+    }
+    const targetPlayerCount = parseInt((event.target as HTMLSelectElement).value, 10);
+    uiState.rulesPlayerCount = targetPlayerCount;
+    emitAck("room:setPlayerCount", { ...authPayload(), targetPlayerCount }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='review']"), "click", () => {
+    uiState.mobileView = "records";
+    render();
+    window.scrollTo(0, 0);
+  });
+  listen(app!.querySelector("[data-action='restart']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("room:restart", authPayload(), ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='dissolve']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    uiState.showDissolveConfirm = true;
+    render();
+  });
+
+  listen(app!.querySelector("[data-action='propose']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("team:propose", { ...authPayload(), team: [...uiState.pendingTeam], questIndex: uiState.pendingQuestIndex }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='vote-yes']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("vote:submit", { ...authPayload(), approved: true }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='vote-no']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("vote:submit", { ...authPayload(), approved: false }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='mission-success']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("mission:submit", { ...authPayload(), failed: false }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='mission-fail']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("mission:submit", { ...authPayload(), failed: true }, ackToast);
+  });
+
+  listen(app!.querySelector("[data-action='end-speech']"), "click", () => {
+    if (!ensureServerConnected()) return;
+    emitAck("speech:end", authPayload(), (ack) => {
+      if (!ack.ok) {
+        showToast(ack.error ?? "结束发言失败", "error");
+      }
+    });
+  });
+
+  app!.querySelectorAll("[data-kick]").forEach((btn) => {
+    listen(btn, "click", () => {
+      if (!ensureServerConnected()) return;
+      const targetId = (btn as HTMLElement).dataset.kick;
+      emitAck("player:kick", { ...authPayload(), targetId }, ackToast);
+    });
+  });
+
+  app!.querySelectorAll("[data-copy]").forEach((btn) => {
+    listen(btn, "click", async () => {
+      const url = (btn as HTMLElement).dataset.copy ?? "";
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("链接已复制！", "success");
+      } catch {
+        window.prompt("请复制酒馆链接", url);
+      }
+    });
+  });
+
+  app!.querySelectorAll("[data-copy-code]").forEach((btn) => {
+    listen(btn, "click", async () => {
+      const code = (btn as HTMLElement).dataset.copyCode ?? "";
+      await navigator.clipboard?.writeText(code);
+      showToast("房间代码已复制！", "success");
+    });
+  });
+
+  // Player selection for team proposal
+  if (priv?.canPropose) {
+    app!.querySelectorAll("[data-quest-index]").forEach((btn) => {
+      listen(btn, "click", () => {
+        const nextQuestIndex = Number((btn as HTMLElement).dataset.questIndex);
+        if (!Number.isInteger(nextQuestIndex)) return;
+        uiState.pendingQuestIndex = nextQuestIndex;
+        uiState.pendingTeam = new Set([...uiState.pendingTeam].slice(0, getTeamSizeForDisplay(nextQuestIndex)));
+        render();
+      });
+    });
+
+    app!.querySelectorAll(".player-card").forEach(card => listen(card, "click", () => toggleTeamPlayer((card as HTMLElement).dataset.playerId)));
+    app!.querySelectorAll<HTMLElement>("[data-team-player]").forEach(button => listen(button, "click", () => toggleTeamPlayer(button.dataset.teamPlayer)));
+  }
+
+  // Player selection for assassination
+  if (serverState.publicState?.phase === "assassin" && priv?.canAssassinate) {
+    app!.querySelectorAll(".player-card").forEach((card) => {
+      listen(card, "click", () => {
+        const targetId = (card as HTMLElement).dataset.playerId;
+        if (!targetId || serverState.publicState?.phase !== "assassin" || targetId === myId || serverState.publicState.revealedRoles.some(role => role.playerId === targetId)) return;
+
+        uiState.pendingAssassinTarget = uiState.pendingAssassinTarget === targetId ? null : targetId;
+        render();
+      });
+    });
+    listen(app!.querySelector("[data-action='assassinate']"), "click", () => {
+      if (serverState.publicState?.phase !== "assassin" || !serverState.privateState?.canAssassinate || !uiState.pendingAssassinTarget || !ensureServerConnected()) return;
+      emitAck("assassin:choose", { ...authPayload(), targetId: uiState.pendingAssassinTarget }, ackToast);
+    });
+  }
+
+  app!.querySelectorAll<HTMLElement>(".player-card[role='button']").forEach((card) => {
+    listen(card, "keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        card.click();
+        app!.querySelector<HTMLElement>(`.player-card[data-player-id="${card.dataset.playerId}"]`)?.focus();
+      }
+    });
+  });
+
+  bindModalActions();
+}
+
+function toggleTeamPlayer(playerId?: string): void {
+  const state = serverState.publicState;
+  if (!playerId || state?.phase !== "team" || state.leaderId !== serverState.identity?.playerId || !serverState.privateState?.canPropose || networkState.pendingActions.has("team:propose")) return;
+  const player = state.players.find(candidate => candidate.id === playerId);
+  if (!player || (!state.tableRules && !player.connected)) {
+    showToast("不能选择已断线玩家");
+    return;
+  }
+  if (uiState.pendingTeam.has(playerId)) uiState.pendingTeam.delete(playerId);
+  else if (uiState.pendingTeam.size < getTeamSizeForDisplay(uiState.pendingQuestIndex)) uiState.pendingTeam.add(playerId);
+  render();
+}
+
+function showOwnRoleDetail(): void {
+  const privateState = serverState.privateState;
+  if (!privateState?.roleName) return;
+  uiState.showRulesModal = false;
+  uiState.showGalleryModal = false;
+  uiState.showShareModal = false;
+  uiState.showDissolveConfirm = false;
+  uiState.showRoleDetailModal = true;
+  uiState.selectedRoleForDetail = privateState.role === "servant" && privateState.servantVariant === "female" ? "亚瑟的忠臣（女性）" : privateState.roleName;
+  uiState.roleDetailReturnTo = null;
+  render();
+}
+
+function bindModalActions(): void {
+  app!.querySelectorAll<HTMLElement>("[data-modal-panel]").forEach(panel => listen(panel, "click", event => event.stopPropagation()));
+  app!.querySelectorAll<HTMLDetailsElement>("[data-vote-record]").forEach(details => listen(details, "toggle", () => {
+    const recordId = details.dataset.voteRecord!;
+    if (details.open) uiState.expandedVoteRecords.add(recordId);
+    else uiState.expandedVoteRecords.delete(recordId);
+  }));
+  listen(app!.querySelector("#soloPlayerCount"), "change", event => {
+    const count = Number((event.target as HTMLSelectElement).value);
+    if (!Number.isInteger(count) || count < 5 || count > 10) return;
+    uiState.soloPlayerCount = count;
+    render();
+  });
+  listen(app!.querySelector("[data-action='toggle-role-configuration']"), "click", () => {
+    uiState.roleConfigurationExpanded = !uiState.roleConfigurationExpanded;
+    render();
+  });
+  app!.querySelectorAll<HTMLElement>("[data-role-detail]").forEach(card => listen(card, "click", () => {
+    uiState.roleConfigurationExpanded = false;
+    uiState.selectedRoleForDetail = card.dataset.roleDetail ?? null;
+    uiState.showRoleDetailModal = !!uiState.selectedRoleForDetail;
+    uiState.roleDetailReturnTo = null;
+    render();
+  }));
+  const dialogs = app!.querySelectorAll<HTMLElement>(".modal-content");
+  dialogs.forEach(dialog => {
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", dialog.querySelector("h2")?.textContent ?? "对话框");
+    dialog.querySelector(".modal-close")?.setAttribute("aria-label", "关闭");
+  });
+  const dialog = dialogs[dialogs.length - 1];
+  const elapsed = dialogMotion.update(dialog?.getAttribute("aria-label") ?? null);
+  if (dialog?.parentElement && elapsed !== null && !animatedDialogs.has(dialog.parentElement)) {
+    animatedDialogs.add(dialog.parentElement);
+    dialog.parentElement.classList.add("dialog-entering");
+    dialog.parentElement.style.setProperty("--dialog-offset", `-${elapsed}ms`);
+  }
+  app!.querySelectorAll("[data-action='leave-cancel']").forEach(button => listen(button, "click", () => {
+    uiState.showLeaveConfirm = false;
+    render();
+  }));
+  app!.querySelectorAll<HTMLElement>("[data-gallery-side]").forEach(button => listen(button, "click", () => {
+    uiState.gallerySide = button.dataset.gallerySide ?? "all";
+    render();
+  }));
+  app!.querySelectorAll("[data-action='close-modal']").forEach((btn) => {
+    listen(btn, "click", () => {
+      uiState.showWardrobe = false;
+      uiState.showRulesModal = false;
+      uiState.showGalleryModal = false;
+      uiState.showShareModal = false;
+      uiState.showDissolveConfirm = false;
+      uiState.showLeaveConfirm = false;
+      uiState.showSoloModal = false;
+      uiState.selectedQuestForDetail = null;
+      if (uiState.showRoleDetailModal && uiState.roleDetailReturnTo) {
+        uiState.showRoleDetailModal = false;
+        uiState.selectedRoleForDetail = null;
+        uiState.showRulesModal = uiState.roleDetailReturnTo === "rules";
+        uiState.showGalleryModal = uiState.roleDetailReturnTo === "gallery";
+        uiState.roleDetailReturnTo = null;
+      } else {
+        uiState.showRoleDetailModal = false;
+        uiState.selectedRoleForDetail = null;
+        uiState.roleDetailReturnTo = null;
+      }
+      render();
+    });
+  });
+
+  listen(app!.querySelector("#rulePlayerCount"), "change", (e) => {
+    uiState.rulesPlayerCount = parseInt((e.target as HTMLSelectElement).value);
+    render();
+  });
+
+  app!.querySelectorAll("[data-action='dissolve-cancel']").forEach((btn) => {
+    listen(btn, "click", () => {
+      uiState.showDissolveConfirm = false;
+      render();
+    });
+  });
+
+  listen(app!.querySelector("[data-action='dissolve-confirm']"), "click", () => {
+    uiState.showDissolveConfirm = false;
+    emitAck("room:dissolve", authPayload(), (ack) => {
+      if (ack.ok) {
+        leaveForced("房间已解散。");
+      } else {
+        showToast(ack.error ?? "解散房间失败");
+      }
+    });
+  });
+
+  app!.querySelectorAll(".role-tag.clickable").forEach((btn) => {
+    listen(btn, "click", (e) => {
+      e.stopPropagation();
+      const roleName = (btn as HTMLElement).dataset.role;
+      if (roleName) {
+        uiState.showRulesModal = false;
+        uiState.showRoleDetailModal = true;
+        uiState.selectedRoleForDetail = roleName;
+        uiState.roleDetailReturnTo = "rules";
+        render();
+      }
+    });
+  });
+
+  app!.querySelectorAll<HTMLElement>("[data-gallery-step]").forEach(button => {
+    listen(button, "click", () => {
+      uiState.galleryRole = button.dataset.galleryStep ?? "";
+      render();
+    });
+  });
+  app!.querySelectorAll(".role-card-gallery").forEach((card) => {
+    listen(card, "click", () => {
+      const roleName = (card as HTMLElement).dataset.role;
+      if (roleName && card.hasAttribute("aria-pressed")) {
+        uiState.galleryRole = roleName;
+        render();
+        return;
+      }
+      if (roleName) {
+        uiState.showGalleryModal = false;
+        uiState.showRoleDetailModal = true;
+        uiState.selectedRoleForDetail = roleName;
+        uiState.roleDetailReturnTo = "gallery";
+        render();
+      }
+    });
+  });
+
+  app!.querySelectorAll<HTMLElement>(".history-vote-result[data-vote-details]").forEach((bar) => {
+    listen(bar, "mouseenter", () => {
+      try {
+        const details = JSON.parse(bar.dataset.voteDetails!) as { playerId: string; approved: boolean }[];
+        for (const vote of details) {
+          const card = app!.querySelector<HTMLElement>(`.player-card[data-player-id="${vote.playerId}"]`);
+          if (!card) continue;
+          card.classList.add(vote.approved ? "vote-highlight-approve" : "vote-highlight-reject");
+        }
+      } catch { /* ignore */ }
+    });
+    listen(bar, "mouseleave", () => {
+      app!.querySelectorAll(".vote-highlight-approve, .vote-highlight-reject").forEach((el) => {
+        el.classList.remove("vote-highlight-approve", "vote-highlight-reject");
+      });
+    });
+  });
+
+  app!.querySelectorAll<HTMLElement>("[data-quest-detail]").forEach(marker => {
+    listen(marker, "click", () => {
+      const questIndex = Number(marker.dataset.questDetail);
+      const state = serverState.publicState;
+      if (!state || !getCompletedQuestDetails(state, questIndex)) return;
+      uiState.selectedQuestForDetail = questIndex;
+      render();
+    });
+  });
+}
+
+function emitAck(event: string, payload: Record<string, unknown>, callback: (ack: Ack) => void): void {
+  if (networkState.pendingActions.has(event)) {
+    return;
+  }
+
+  networkState.pendingActions.add(event);
+  disableActionButtons(event);
+
+  commands.send(event, payload, result => {
+    networkState.pendingActions.delete(event);
+    enableActionButtons(event);
+    networkState.uncertainNotice = false;
+    if (result.code === "PROTOCOL_MISMATCH") { window.location.reload(); return; }
+    if (result.code === "REQUEST_EXPIRED") syncClock();
+    if (result.code === "STALE_PHASE") requestStateSync();
+    callback(result);
+
+  });
+}
+
+function disableActionButtons(event: string): void {
+  const actions = REQUEST_ACTIONS[event] || [];
+  actions.forEach(action => {
+    const btn = app?.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("loading");
+    }
+  });
+}
+
+function enableActionButtons(event: string): void {
+  const actions = REQUEST_ACTIONS[event] || [];
+  actions.forEach(action => {
+    const btn = app?.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("loading");
+      if (action === "mission-fail" && !serverState.privateState?.canFailMission) btn.disabled = true;
+      if ((action === "vote-yes" || action === "vote-no") && !serverState.privateState?.canVote) btn.disabled = true;
+      if (action === "mission-success" && !serverState.privateState?.canMission) btn.disabled = true;
+      if (action === "propose" && (!serverState.privateState?.canPropose || uiState.pendingTeam.size !== getTeamSizeForDisplay(uiState.pendingQuestIndex))) btn.disabled = true;
+      if (action === "assassinate" && (!serverState.privateState?.canAssassinate || !uiState.pendingAssassinTarget)) btn.disabled = true;
+      if (action === "end-speech" && (serverState.publicState?.phase !== "speech" || serverState.publicState.timer?.speakerId !== serverState.identity?.playerId)) btn.disabled = true;
+      if (action === "start" && serverState.publicState) {
+        const me = serverState.publicState.players.find(p => p.id === serverState.identity?.playerId);
+        btn.disabled = !networkState.serverConnected || !me?.isHost || serverState.publicState.players.length !== serverState.publicState.targetPlayerCount || serverState.publicState.players.some(p => !p.connected || (!p.isHost && !p.ready));
+      }
+      if (serverState.identity && !networkState.sessionReady) btn.disabled = true;
+    }
+  });
+}
+
+function ensureView(): void {
+  if (!serverState.publicState || !serverState.privateState) requestStateSync();
+}
+
+function requestStateSync(showErrors = false): void {
+  if (!serverState.identity || networkState.syncInFlight || !socket.connected) return;
+
+  networkState.syncInFlight = true;
+  const generation = ++networkState.stateSyncGeneration;
+  const payload = authPayload();
+  let settled = false;
+  const timer = window.setTimeout(() => {
+    if (settled || generation !== networkState.stateSyncGeneration) return;
+    settled = true;
+    networkState.syncInFlight = false;
+    if (showErrors) showToast("状态同步超时，请检查网络连接。");
+    render();
+  }, STATE_SYNC_TIMEOUT_MS);
+
+  socket.emit("room:sync", payload, (ack: Ack | undefined) => {
+    if (settled || generation !== networkState.stateSyncGeneration) return;
+    settled = true;
+    window.clearTimeout(timer);
+    networkState.syncInFlight = false;
+
+    if (!ack?.ok) {
+      const message = ack?.error ?? "状态同步失败，请重试。";
+      if (isSessionInvalid(message, ack?.code)) {
+        leaveForced(message);
+        return;
+      }
+      if (showErrors) showToast(message);
+      else render();
+    } else {
+      const needsRender = !networkState.sessionReady;
+      networkState.sessionReady = true;
+      if (needsRender) render();
+      commands.resume();
+    }
+  });
+}
+
+function ensureServerConnected(): boolean {
+  if (networkState.serverConnected && socket.connected && (!serverState.identity || networkState.sessionReady)) return true;
+  showToast("连接已断开，正在重连...");
+  requestStateSync(true);
+  return false;
+}
+
+function isSessionInvalid(message: string, code?: string): boolean {
+  if (code === "SESSION_INVALID" || code === "ROOM_NOT_FOUND" || code === "PLAYER_NOT_FOUND") return true;
+  const text = message.toLowerCase();
+  return message.includes("房间不存在") || message.includes("玩家不存在") || message.includes("会话已失效") || message.includes("请求格式不正确") || text.includes("room does not exist") || text.includes("session expired");
+}
+
+function ackToast(ack: Ack): void {
+  if (!ack.ok) showToast(formatRoleText(ack.error ?? "Action failed"));
+}
+
+function authPayload(): Record<string, string> {
+  const identity = serverState.identity;
+  if (!identity) throw new Error("Not joined");
+  return {
+    roomCode: identity.roomCode,
+    playerId: identity.playerId,
+    sessionToken: identity.sessionToken,
+  };
+}
+
+function setIdentity(next: Identity): void {
+  serverState.identity = next;
+  networkState.sessionReady = true;
+  localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+  ensureView();
+  render();
+}
+
+function readSession(): Identity | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as Identity) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearSession(): void {
+  motion.reset();
+  commands.cancel();
+  networkState.pendingActions.clear();
+  networkState.stateSyncGeneration++;
+  networkState.syncInFlight = false;
+  serverState.clear();
+  uiState.pendingTeamDraftKey = "";
+  uiState.pendingQuestIndex = 0;
+  localStorage.removeItem(SESSION_KEY);
+}
+
+function reconcilePendingTeam(state: PublicRoomState): void {
+  const draftKey = `${state.roomCode}:${state.phaseId}:${state.phase}:${state.questIndex}:${state.leaderId ?? ""}`;
+  const isMyTeamDraft = state.phase === "team" && state.leaderId === serverState.identity?.playerId;
+
+  if (!isMyTeamDraft || draftKey !== uiState.pendingTeamDraftKey) {
+    uiState.pendingTeam = new Set(state.proposal);
+    uiState.pendingQuestIndex = state.questIndex;
+    uiState.pendingTeamDraftKey = draftKey;
+    return;
+  }
+
+  const validPlayerIds = new Set(state.players.filter((player) => state.tableRules || player.connected).map((player) => player.id));
+  uiState.pendingTeam = new Set([...uiState.pendingTeam].filter((playerId) => validPlayerIds.has(playerId)).slice(0, getTeamSizeForDisplay(uiState.pendingQuestIndex)));
+}
+
+function showToast(message: string, type: "info" | "success" | "error" = "info"): void {
+  document.querySelector(".toast")?.remove();
+  if (uiState.toastTimer !== null) {
+    window.clearTimeout(uiState.toastTimer);
+    uiState.toastTimer = null;
+  }
+
+  const icons = { info: "info", success: "check", error: "alert" };
+  const titles = { info: "房间提示", success: "操作完成", error: "操作未完成" };
+  const toastElement = document.createElement("div");
+  toastElement.className = `toast toast-${type}`;
+  toastElement.setAttribute("role", "alert");
+  toastElement.innerHTML = `
+    <span class="toast-icon">${icon(icons[type], 22)}</span>
+    <div class="toast-copy"><strong>${titles[type]}</strong><span class="toast-message">${escapeHtml(message)}</span></div>
+    <button class="toast-close icon-btn" type="button" title="关闭提示" aria-label="关闭提示">${icon("close")}</button>
+  `;
+
+  const closeToast = () => {
+    toastElement.remove();
+    if (uiState.toastTimer !== null) {
+      window.clearTimeout(uiState.toastTimer);
+      uiState.toastTimer = null;
+    }
+  };
+
+  toastElement.querySelector(".toast-close")?.addEventListener("click", closeToast);
+  document.body.appendChild(toastElement);
+  uiState.toastTimer = window.setTimeout(closeToast, 6000);
+}
+
+function readInput(selector: string): string {
+  return app!.querySelector<HTMLInputElement>(selector)?.value.trim() ?? "";
+}
+
+function requireInput(selector: string, message: string): string {
+  const input = app!.querySelector<HTMLInputElement>(selector);
+  const value = input?.value.trim() ?? "";
+  if (!value) {
+    showToast(message);
+    input?.focus();
+  }
+  return value;
+}
+
+function readNumberInput(selector: string, fallback: number): number {
+  const value = app!.querySelector<HTMLInputElement | HTMLSelectElement>(selector)?.value;
+  const parsed = value ? parseInt(value, 10) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+function getTeamSizeForDisplay(index: number): number {
+  const state = serverState.publicState;
+  const count = state ? getTargetPlayerCount(state) : 5;
+  return serverState.publicState?.tableRules?.sizes[index] ?? getTeamSize(count, index);
+}
+
+function maybeShowGameResult(state: PublicRoomState): void {
+  if (state.recovery || state.phase !== "result" || !state.winner) return;
+
+  const resultKey = `${state.roomCode}:${state.winner}:${state.winnerReason}`;
+  if (resultKey === uiState.lastGameResultKey) return;
+
+  uiState.lastGameResultKey = resultKey;
+
+  document.querySelector(".game-result-overlay")?.remove();
+  const overlay = document.createElement("div");
+  const isGoodWin = state.winner === "good";
+  overlay.className = `game-result-overlay ${isGoodWin ? "good-victory" : "evil-victory"}`;
+  overlay.innerHTML = `
+    <div class="game-result-card">
+      <button class="modal-close" aria-label="关闭对局结果">${icon("close")}</button>
+      <div class="game-result-ring"></div>
+      <div class="game-result-crown">${icon(isGoodWin ? "crown" : "swords", 40)}</div>
+      <div class="game-result-title">${FACTION_NAMES[isGoodWin ? "good" : "evil"]}胜利</div>
+      <div class="game-result-subtitle">${escapeHtml(formatSettlement(state))}</div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  overlay.querySelector(".modal-close")?.addEventListener("click", () => overlay.remove());
+  window.setTimeout(() => overlay.classList.add("leaving"), 3500);
+  window.setTimeout(() => overlay.remove(), 4200);
+}
+
+function getShareLinks(): Array<{ label: string; url: string }> {
+  const state = serverState.publicState!;
+  const roomParam = `?room=${encodeURIComponent(state.roomCode)}`;
+  const currentOrigin = window.location.origin || "http://localhost:3000";
+  const currentUrl = `${currentOrigin}${roomParam}`;
+  if (privateTable) {
+    const urls = [...new Set([currentOrigin, ...state.localUrls.map(url => new URL(url).origin)])];
+    return urls.filter(url => {
+      const host = new URL(url).hostname;
+      return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]";
+    }).map(url => ({ label: url === currentOrigin ? "当前链接" : "局域网链接", url }));
+  }
+  const localhostUrl = state.localUrls.find((url) => url.includes("localhost")) ?? `http://localhost:3000${roomParam}`;
+  const lanUrl = state.localUrls.find((url) => !url.includes("localhost")) ?? currentUrl;
+
+  return [
+    { label: "本机链接", url: localhostUrl },
+    { label: "当前链接", url: currentUrl },
+    { label: "局域网链接", url: lanUrl },
+  ];
+}

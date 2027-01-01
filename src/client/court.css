@@ -1,0 +1,447 @@
+/* The room stays mounted as the lighting changes between phases. */
+.game-container, .modal-overlay, .role-reveal-overlay, .game-result-overlay, .mission-result-overlay, .toast, .sound-settings, .voice-settings {
+  --line: #96764166;
+  --gold-bright: #ffe4a6;
+  --bronze: #a58246;
+  --muted: #c2c7ba;
+  --glass: linear-gradient(150deg, #092521fa, #021311f7 64%, #041c1af5);
+  --frame: inset 0 0 0 3px #00100f, inset 0 0 0 4px #d3aa554d, 0 10px 28px #0009;
+}
+.game-container, .game-container[data-phase=assassin] { isolation: isolate; background: #021313; }
+.game-container::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(#00111233,#00111033), url('/assets/hall.webp') center / 78% 100% no-repeat;
+  transition: filter 1.2s;
+}
+.game-container[data-phase=assassin]::before, .game-container:has(.settlement-heading.evil)::before {
+  filter: hue-rotate(157deg) saturate(1.4) brightness(.75);
+}
+.game-container[data-phase=assassin] .table-surface::after { background-image: url('/assets/crimson.webp'); filter: none; }
+.game-header {
+  min-height: 60px;
+  padding: 6px 22px;
+  background: #010c0eee;
+  border-color: var(--bronze);
+}
+.title strong { display: flex; align-items: center; gap: 8px; font-size: 27px; }
+.title strong::before, [data-phase=lobby] .table-center::before, .settlement-heading.good .settlement-emblem {
+  content: "";
+  display: block;
+  width: 46px;
+  aspect-ratio: 1;
+  background: url('/assets/crest.webp') center / contain no-repeat;
+}
+.controls .icon-btn, .modal-close { color: #ffdc91; border-color: #ac864788; }
+.controls .icon-btn:hover, .modal-close:hover { background: #dfaf4b22; }
+.court-score { text-align: center; font: 600 20px var(--serif); color: #ffdf99; word-spacing: 8px; }
+.court-score .good-text { color: #90caff; }
+.court-score .evil-text { color: #ff9983; }
+.left-stack, .record-stack, .action-panel:not(.game-settlement), .modal-content, .role-reveal-card, .game-result-card, .mission-result-card,
+.role-configuration-content.expanded, .role-configuration-toggle, .voice-settings {
+  background: var(--glass, #041b19);
+  border: 1px solid var(--bronze);
+  box-shadow: var(--frame);
+  border-radius: 6px;
+}
+.left-stack, .record-stack { margin-top: 16px; padding: 18px 15px; scrollbar-color: #866d39 transparent; }
+.role-configuration-card:hover, .team-candidate:hover:not(:disabled) { background: #d6b46114; }
+.role-art, .detail-art, .exhibit-art, .reveal-art {
+  border: 1px solid #e1b562;
+  box-shadow: inset 0 0 0 4px #27190399, inset 0 0 0 5px #eec37588, 0 5px 14px #0009;
+}
+.lobby-emblem {
+  background: linear-gradient(#061b19,transparent 30%,transparent 65%,#041714), url('/assets/gate.webp') 92% 32% / 240% auto;
+}
+.lobby-emblem svg { visibility: hidden; }
+.lobby-roster .btn { width: 100%; margin: 24px 0 12px; color: var(--gold-bright); font: 600 18px var(--serif); }
+.game-container .assassin-disclosure { grid-area: setup; background: #081613; padding: 12px; }
+.assassin-disclosure h2 { color: #ffa28a; }
+.assassin-disclosure .assassin-discussion-label { margin-bottom: 12px; }
+.assassin-disclosure li { border-top: 1px solid var(--line); padding-top: 6px; }
+[data-phase=assassin] .action-content { --mordred-red: #ffb3a4; }
+[data-phase=assassin] .table-center { top: 55%; }
+[data-phase=assassin] .table-detail { display: none; }
+.action-content:has(.speech-roster) { display: flex; flex-direction: column; }
+.speech-roster { order: 1; }
+.speech-roster + button { align-self: center; }
+.game-container .btn-primary, .modal-content .btn-primary {
+  background: var(--stone-grain), linear-gradient(115deg,#ae7835, #ffe7a4 44%, #eabb69 75%,#c78f3b);
+  border: 1px solid #ffe095;
+  box-shadow: inset 0 0 0 2px #915810, inset 0 0 0 3px #ffe399, 0 3px 10px #0008;
+  font: 600 16px var(--serif);
+  color: #1e1202;
+}
+.game-container select, .modal-content select, .btn-secondary, .team-candidate, .gallery-tabs button { background: #061615; }
+.gallery-tabs [aria-selected=true] { background: #16342d; }
+.action-panel:not(.game-settlement) { padding: 14px 18px; }
+.action-title { font: 600 17px var(--serif); margin-bottom: 6px; }
+.action-content { text-align: center; }
+.team-candidate, .speech-roster, .assassin-disclosure { text-align: left; }
+.lobby-status { justify-content: center; margin-bottom: 6px; }
+.lobby-start-hint { margin-right: 12px; }
+.draft-summary { justify-content: center; }
+.team-candidates { margin-top: 8px; }
+.game-container .action-panel:has(.team-candidates) .action-title,
+[data-phase=lobby] :is(.quest-track, .action-title) { display: none; }
+.quest-track { position: relative; min-height: 0; width: min(100%, 600px); }
+.quest-track::before {
+  content: ""; position: absolute; inset: 50% 10% auto; height: 1px;
+  background: linear-gradient(90deg,#725632,#ffe3a0,#725632) 0 0 / 25% 100%;
+}
+.quest-marker:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 5px);
+  width: 6px;
+  height: 6px;
+  transform: translate(-50%,-50%) rotate(45deg);
+  border: 1px solid #e1bb73;
+  background: #0a211d;
+}
+.quest-marker { gap: 3px; text-shadow: 0 1px 4px black; }
+.quest-marker .quest-state { display: none; }
+.quest-marker .quest-index, .quest-team { color: #fff0cd; }
+.quest-marker.pending .quest-status {
+  background: linear-gradient(145deg,#27403c,#081715 68%); color: #bdaf8b; border-color: #947948;
+  transform: scale(.87);
+}
+.quest-marker.success .quest-status { background: radial-gradient(ellipse at 36% 14%,#87cafa,#245891 52%,#0a2240); color: white; }
+.quest-marker.fail .quest-status { background: radial-gradient(ellipse at 36% 14%,#f59177,#98303d 52%,#380e17); color: white; }
+.quest-marker.current .quest-index { color: #ffdc89; text-shadow: 0 0 9px #d78428; }
+button.quest-marker:hover .quest-status { border-color: #ffe3a3; transform: translateY(-2px); }
+.quest-marker.current .quest-status {
+  color: #fff4c4;
+  position: relative;
+  transform: none;
+  background: radial-gradient(ellipse at 36% 14%,#e4ac49,#88501c 52%,#351e09);
+  border-color: #ffda81;
+  box-shadow: inset 0 0 0 3px #2b210c, 0 0 14px #ffb733aa;
+}
+.quest-marker.current .quest-status::before {
+  content: ""; position: absolute; inset: -5px;
+  border: 1px dashed #ffd384a8; border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .quest-marker.current .quest-status::before { animation: quest-orbit 48s linear infinite; }
+}
+@keyframes quest-orbit { to { transform: rotate(360deg); } }
+.table-surface::after { background: url('/assets/council.webp') center / 100% 100%; box-shadow: 0 12px 30px #000b; }
+.table-center { width: 44%; text-shadow: 0 2px 5px #000; }
+.table-center .game-timer-main { justify-content: center; margin-top: 5px; }
+.table-center .game-timer-label { display: none; }
+.table-center .game-timer-time { font: 600 30px Georgia, serif; }
+.table-center .game-timer-track { height: 5px; margin: 8px auto; width: 76%; border-radius: 4px; overflow: hidden; }
+.game-timer-fill { background: linear-gradient(90deg,#cb8838,#ffea99); }
+[data-phase=lobby] .table-center::before { width: 38%; margin: 0 auto 4px; }
+.player-card.ready .player-avatar::after {
+  content: "✓";
+  position: absolute;
+  right: 9%;
+  bottom: 9%;
+  width: 20px;
+  line-height: 18px;
+  text-align: center;
+  background: #126440;
+  border: 1px solid #b9ffcc;
+  border-radius: 50%;
+}
+.player-card.ready .player-status { color: #aef1b9; }
+[data-phase=team] .player-card.selected .player-avatar { border-color: #a7dfff; box-shadow: 0 0 0 2px #1465ab,0 0 14px #338aff; }
+.player-name, .player-status, .seat-heading { text-shadow: 0 1px 3px #000, 0 0 5px #000, 0 1px 6px #000; }
+.round-table:is(.mission-outcome,.proposal-outcome) {
+  background: linear-gradient(#01161699,#001713eb 60%,#011616f5), url('/assets/dawn.webp') center / cover;
+  border: 1px solid var(--bronze);
+  box-shadow: var(--frame);
+}
+.round-table:is(.proposal-outcome,.outcome-fail) {
+  background-image: radial-gradient(ellipse at 50% 14%,#723041,#1f0812 62%,#10080d);
+}
+.round-table :is(.outcome-kicker,.outcome-team,.proposal-caption) { font-size: 14px; color: #f5dfb7; }
+.modal-overlay, .role-reveal-overlay { background: #000b0dcc; backdrop-filter: blur(5px); }
+.modal-content:has(.collection), .modal-content:has(.role-detail-card) {
+  background: linear-gradient(#00131366,#001313aa), url('/assets/library.webp') center / cover;
+}
+.collection { display: grid; grid-template-columns: 34% minmax(0,1fr); gap: 14px 4%; align-items: center; }
+.exhibit { display: contents; }
+.exhibit figure { grid-row: span 2; position: relative; }
+.exhibit-art { width: 100%; aspect-ratio: 2/3; }
+.exhibit figcaption {
+  position: absolute; bottom: 4%; left: 8%; width: 84%;
+  text-align: center; padding: 6px 0; background: #041310f5;
+  border: 3px double #e0b662; font: 600 20px var(--serif); color: #ffe1a3;
+}
+.collection-shelf { display: flex; align-items: center; gap: 12px; }
+.collection-shelf .icon-btn { width: 28px; color: #ffda8a; }
+.collection-shelf .icon-btn:first-child { transform: rotate(90deg); }
+.collection-shelf .icon-btn:last-child { transform: rotate(-90deg); }
+.collection-shelf .gallery-group { flex: 1; min-width: 0; }
+.collection-shelf .gallery-group:has(button:nth-child(5)) { flex: 1.25; }
+.exhibit h2 { font-size: 32px; margin: 6px 0; }
+.exhibit p { line-height: 1.8; text-shadow: 0 1px 4px #000; }
+.collection .inspect-role { color: #ffe29a; padding: 8px 12px; margin-top: 12px; background: #021617; }
+.collection .gallery-grid { display: flex; gap: 6px; justify-content: center; }
+.collection .gallery-group + .gallery-group { margin: 0; padding: 0; border: 0; }
+.collection .gallery-group-heading { margin-bottom: 10px; text-align: center; font: 600 18px var(--serif); }
+.collection .gallery-grid button { flex: 1; max-width: 92px; }
+.collection .gallery-grid [aria-pressed=true] { border-color: #ffdf84; box-shadow: 0 0 0 1px #ffd677, 0 0 12px #d79e4277; }
+.collection .role-card-header, .collection .role-card-body { display: none; }
+.game-container[data-phase=result]::before { background: linear-gradient(#00101455,#001014aa), url('/assets/dawn.webp') center / cover; }
+[data-phase=result] .game-main {
+  max-width: 1160px;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: auto;
+  grid-template-areas: "action" "quests" "history";
+}
+[data-phase=result] .left-stack { display: none; }
+.game-settlement .result-roster { display: flex; gap: 16px; }
+.result-side { flex: var(--members); display: grid; grid-template-columns: repeat(var(--members),minmax(0,1fr)); gap: 12px; min-width: 0; }
+.result-side h3 { grid-column: 1/-1; font-size: 22px; text-shadow: 0 1px 5px #000; display: flex; align-items: center; gap: 8px; }
+.result-side h3::before, .result-side h3::after { content: ""; flex: 1; height: 1px; background: #e0b56c; }
+.game-container[data-phase=result] .game-settlement { width: 100%; min-height: calc(100svh - 60px); display: grid; align-content: center; }
+.game-settlement .settlement-heading h2 { font-size: 44px; }
+.game-settlement .result-score { display: none; }
+.role-configuration-side h3 {
+  align-items: center;
+  padding: 5px 4px;
+  gap: 7px;
+  background: radial-gradient(ellipse at left,color-mix(in srgb,currentColor 14%,transparent),transparent 78%);
+}
+.role-configuration-side h3::after {
+  content: ""; flex: 1; height: 1px;
+  background: linear-gradient(90deg,currentColor,transparent); opacity: .55;
+}
+.role-configuration-side h3 svg {
+  width: 26px; height: 30px; padding: 4px;
+  clip-path: polygon(0 0,100% 0,93% 76%,50% 100%,7% 76%);
+  background: linear-gradient(150deg,#3776a5,#10253d 80%);
+  border-top: 1px solid currentColor;
+}
+.role-configuration-side h3.evil-text svg { background: linear-gradient(150deg,#ad4935,#3b101e 80%); }
+.role-configuration-side h3 span { order: 1; }
+.role-configuration-side h3 span { margin-left: auto; font-size: 12px; white-space: nowrap; }
+.history-entry { --outcome: #9bcfff; padding-bottom: 18px; }
+.history-entry:is(.vote-rejected,.mission-fail) { --outcome: #ff998c; }
+.history-entry::before { background: var(--outcome); border: 1px solid #ffe2a6; box-shadow: 0 0 0 2px #091916,0 0 9px color-mix(in srgb,var(--outcome) 44%,transparent); }
+.history-entry:is(.vote-approved,.vote-rejected)::before { background: #08211f; border-color: var(--outcome); }
+.history-entry-header::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg,#c198535c,transparent); }
+.history-entry-icon { order: 1; }
+.history-entry-header { align-items: center; justify-content: space-between; }
+.history-entry-icon { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--outcome); }
+.history-entry-body { padding-bottom: 5px; }
+.history-entry .history-team-info { color: #efe5cd; font: 14px/1.55 var(--serif); }
+.history-entry .history-fails { display: flex; gap: 14px; font-size: 12px; }
+.history-vote-bar { gap: 2px; height: 6px; background: none; transform: skewX(-24deg); }
+.history-vote-bar > div { flex: 1; }
+.history-vote-bar .vote-approve { background: linear-gradient(#80c7ff,#3775ae); }
+.history-vote-bar .vote-reject { background: linear-gradient(#ff9887,#aa3c43); }
+.history-vote-details { margin-top: 6px; }
+.history-vote-details summary { color: #ead39e; font-size: 12px; }
+.game-settlement .result-player {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #041819ef;
+  border: 1px solid #88bdeb;
+  border-radius: 5px;
+  overflow: hidden;
+  padding: 0 0 10px;
+}
+.result-player:has(.evil) { border-color: #ee8b78; background: #2b0e12ed; }
+.result-player .roster-art { width: 100%; height: auto; aspect-ratio: 2/3; }
+.result-player strong { font: 600 17px var(--serif); color: #ffe4a6; }
+.settlement-heading { padding: 10px; text-shadow: 0 2px 5px #000; background: radial-gradient(ellipse,#00100e99,transparent 70%); }
+.settlement-actions { display: flex; justify-content: center; gap: 18px; margin: 22px auto; }
+.settlement-actions .btn { width: min(42%,210px); font: 600 17px var(--serif); }
+.settlement-kicker { display: none; }
+.game-settlement .result-player { position: relative; padding: 0; border: 3px double #dfb869; }
+.result-player strong { position: absolute; bottom: 28px; width: 100%; background: linear-gradient(transparent,#041010ed); padding: 24px 4px 0; }
+.result-player strong + span { position: absolute; bottom: 0; padding-bottom: 7px; background: #041010ed; width: 100%; }
+.settlement-heading.good .settlement-emblem { width: 80px; height: auto; }
+.settlement-heading.good svg { display: none; }
+.settlement-heading .settlement-reason { color: white; font-size: 15px; }
+@media (min-width: 961px) {
+  .game-container:not([data-phase=result]) .game-main {
+    height: calc(100svh - 60px);
+    grid-template-rows: max-content max-content minmax(0,1fr);
+    padding: 0 16px 14px;
+    column-gap: 18px;
+  }
+  .game-container[data-phase=lobby] .game-main { grid-template-rows: 0 max-content minmax(0,1fr); }
+  .side-stack { min-height: min-content; }
+  .action-panel:has(.vote-progress-container) .action-title { display: none; }
+  .action-content:has(.vote-buttons,.mission-buttons) {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 4px 22px;
+    align-items: center;
+  }
+  .action-content :is(.vote-buttons,.mission-buttons) { grid-area: 1/2/3/3; margin: 0; }
+  .action-content .vote-progress-container { margin: 0; }
+  .left-stack, [data-phase]:not([data-phase=result]) .record-stack {
+    height: calc(100svh - 94px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .record-stack .history-list { max-height: none; overflow: visible; }
+  .table-surface { width: min(100%, clamp(390px, 100svh - 320px, 730px)); }
+  [data-phase=lobby] .table-surface { width: min(100%, clamp(430px, 100svh - 235px, 780px)); }
+  .table-phase { font-size: 29px; }
+  .round-table { padding: 0 0 10px; }
+  .side-stack { padding-top: 4px; }
+  .action-panel:has(.team-candidates) .action-content {
+    display: grid;
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 6px 14px;
+    align-items: center;
+  }
+  .action-content .team-candidates { grid-column: 1/-1; grid-row: 1; margin: 0; }
+  .action-content .draft-summary { margin: 0; grid-column: 1; }
+  .action-content .launch-status { text-align: center; }
+  .action-content [data-action=propose] { grid-column: 2; grid-row: 2/4; margin: 0; }
+  .action-content .team-candidates { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px; }
+  .action-content .team-candidate { padding: 3px; gap: 4px; height: 46px; }
+  .action-panel:has(.team-candidates) { padding: 8px; }
+  [data-phase=team]:has(.team-candidates) .table-surface { width: min(100%, clamp(355px, 100svh - 352px, 690px)); }
+  [data-phase=assassin] .action-content { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 12px; }
+  [data-phase=assassin] .action-title, [data-phase=speech] .action-title { display: none; }
+  .action-content:has(.speech-roster) { display: grid; grid-template-columns: 1fr auto; }
+  .speech-roster { grid-column: 1/-1; }
+  .speech-roster + button { grid-area: 1/2/3/3; margin: 0 0 0 15px !important; }
+  .game-container .role-card-display { position: relative; }
+  .role-card-display .role-art { max-height: 30svh; margin: auto; width: auto; }
+  .role-card-display .role-name { font-size: 17px; text-align: center; margin: -39px auto 10px; position: relative; width: fit-content; padding: 2px 10px; background: #021311ed; border: 1px solid var(--gold); }
+  .role-card-display :is(.role-description,.role-badge) { display: none; }
+  .role-configuration { margin-bottom: 12px; padding-bottom: 10px; }
+  .role-configuration-card { min-height: 38px; padding: 2px 0; }
+  .configuration-art { width: 22px; height: 33px; }
+  .role-panel .section-heading { margin-bottom: 6px; }
+  .game-header { padding-block: 3px; }
+  .game-container .game-main { column-gap: 12px; padding-inline: 10px; }
+  .left-stack, .record-stack { padding: 16px; }
+  .lobby-info h2, .lobby-info dl, .lobby-status { display: none; }
+  .lobby-emblem { height: 26svh; background-size: cover; }
+  .lobby-info { margin-inline: -10px; }
+  .roster-row { padding: 9px 0; gap: 10px; }
+  .roster-row .roster-art { width: 44px; height: 44px; background-size: 500% 300%; background-position-y: calc(var(--portrait-y) * .75); border-radius: 50%; border: 1px solid var(--gold); }
+  .roster-row strong { font: 600 16px var(--serif); }
+  .roster-row .icon-btn { width: 30px; color: #dbc798; }
+  .roster-row span:not(.portrait) { color: #e4d5ac; }
+  .game-main .action-panel { width: min(100%,760px); margin: auto; }
+  [data-phase=team]:has(.team-candidates) .table-surface[data-player-count="5"] { width: min(100%,clamp(395px,100svh - 265px,780px)); }
+  .team-candidates + .draft-summary { display: none; }
+  .action-content:has(.team-candidates) .launch-status { margin: 0; }
+  .action-content:has(.team-candidates) [data-action=propose] { grid-row: 1/3; height: 100%; }
+  .action-content:has(.team-candidates) .team-candidates { grid-column: 1; }
+  .seat-selected { right: 10%; bottom: 9%; }
+  [data-phase=lobby] .action-panel { width: fit-content; padding: 12px 22px; }
+  [data-phase=lobby] .action-content { display: flex; align-items: center; gap: 15px; flex-wrap: wrap; justify-content: center; }
+  .lobby-target-control { margin: 0; }
+  .lobby-target-control span { position: absolute; clip-path: inset(50%); }
+  .lobby-target-control select { font: 600 17px var(--serif); color: #ffe1a3; }
+  [data-phase=lobby] .action-content .btn { margin: 0; }
+  [data-phase=lobby] .action-content .btn-primary { min-width: 155px; font-size: 20px; }
+  .lobby-start-hint:has(+ button:enabled) { display: none; }
+  .lobby-start-hint { margin: 0; }
+  [data-action=dissolve] { background: #061715; color: #e6cd97; border-color: var(--bronze); }
+  [data-phase=lobby] .table-surface { width: min(100%,clamp(425px,100svh - 185px,850px)); }
+  .game-container .table-surface::after { inset: 6%; }
+  .table-phase { font: 600 32px/1.3 var(--serif); color: #ffeab4; }
+  .table-detail { font: 600 16px var(--serif); }
+  .table-center .game-timer-track { height: 8px; border: 1px solid var(--gold); }
+  .table-center .game-timer-time { font: 600 32px var(--serif); }
+  .player-name { font: 600 15px/20px var(--serif); height: 21px; }
+  [data-phase=lobby] .player-card.ready .player-status { display: none; }
+  .table-surface[data-player-count="5"] .player-avatar { width: clamp(64px,10svh,93px); height: clamp(64px,10svh,93px); }
+  .table-surface[data-player-count="5"] .player-seat { height: clamp(116px,calc(10svh + 52px),145px); }
+  .history-panel { position: relative; }
+  .record-stack:has(.history-panel) {
+    background: linear-gradient(#021614 54%,#041613ed 72%,#02161344),url('/assets/gate.webp') right bottom / auto 47% no-repeat,#021614;
+  }
+  .history-entry { text-shadow: 0 1px 4px #000; }
+  .history-entry-header { font-size: 16px; }
+  .history-title, .lobby-roster h2, .role-configuration-heading { border-bottom: 1px solid var(--bronze); padding-bottom: 9px; margin-bottom: 10px; }
+  .role-configuration-side h3 { font: 600 16px var(--serif); }
+  .role-configuration-card { gap: 6px; }
+  .configuration-role-name { font: 600 13px var(--serif); }
+  .modal-overlay:has(.collection) { padding: 0; }
+  .modal-content.modal-wide:has(.collection) { width: 100%; height: 100svh; max-height: none; border: 0; border-radius: 0; }
+  .modal-content:has(.collection) .modal-header { background: #010d0df2; padding-inline: 32px 80px; }
+  .modal-content:has(.collection) .modal-header h2 { font-size: 26px; }
+  .modal-body:has(.collection) { display: grid; place-items: center; flex: 1; }
+  .modal-body:has(.collection) .gallery-tabs { position: absolute; top: 12px; right: 80px; width: 310px; white-space: nowrap; }
+  .collection { width: min(100%, 1480px); grid-template-columns: min(36%, 52svh) minmax(0,1fr); gap: 24px 5%; }
+  .exhibit figcaption { font-size: 26px; }
+  .exhibit h2 { font-size: 42px; border-bottom: 1px solid var(--bronze); padding-bottom: 14px; margin: 16px 0 24px; }
+  .exhibit p { font: 600 20px/1.8 var(--serif); max-width: 28em; }
+  .exhibit div > span { font: 600 24px var(--serif); }
+}
+@media (max-width: 960px) {
+  .game-container::before { background-size: cover; }
+  .game-header { padding: 8px 12px; }
+  .title strong { font-size: 21px; }
+  .title strong::before { width: 32px; }
+  .court-score { font-size: 15px; word-spacing: 3px; }
+  .table-center .game-timer-time { font-size: 21px; }
+  .game-container[data-phase=lobby] .game-main { grid-template-rows: auto; }
+  .game-settlement .result-roster { display: grid; grid-template-columns: 1fr; }
+  .result-side { grid-template-columns: repeat(auto-fit,minmax(130px,1fr)); }
+  .game-settlement .settlement-heading h2 { font-size: 30px; }
+}
+@media (max-width: 680px) {
+  .role-configuration-side h3 { font-size: 13px; gap: 4px; padding-inline: 2px; }
+  .quest-marker:not(:last-child)::after { width: 4px; height: 4px; }
+  .game-header:has(.court-score) {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+  }
+  .game-header:has(.court-score) .title { display: grid; gap: 0; justify-items: center; }
+  .game-header:has(.court-score) .room-code { border: 0; padding: 0; }
+  .game-header:has(.court-score) .header-timer-slot { order: 0; }
+  .game-header:has(.court-score) .controls { grid-column: 1/-1; }
+  .game-container .player-name, .game-container .player-status {
+    background: #020e10cf;
+    text-shadow: 0 1px 2px #000;
+    border-radius: 3px;
+  }
+  .game-container .player-name { color: #ffebb9; }
+  .round-table .outcome-cards { gap: 6px; padding-inline: 6px; }
+  .round-table .proposal-team-list { gap: 6px; }
+  .round-table .proposal-team-member { width: 48px; }
+  .round-table.proposal-outcome { padding: 14px 12px; gap: 6px; }
+  .proposal-outcome .proposal-seal { width: 54px; height: 54px; }
+  .proposal-seal svg { width: 32px; }
+  .proposal-outcome .proposal-caption { display: none; }
+  .proposal-outcome .proposal-avatar { width: 36px; height: 36px; }
+  .proposal-outcome .vote-details { grid-template-columns: 1fr; gap: 6px; }
+  .proposal-outcome .vote-group ul { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .proposal-outcome .vote-group h3 { padding: 0; }
+  .proposal-outcome .outcome-progress { margin-top: 4px; }
+  .game-settlement .result-side { grid-template-columns: repeat(min(3,var(--members)),minmax(0,1fr)); gap: 6px; }
+  .game-settlement .result-side:has(.result-player:nth-child(5):last-child) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .result-player strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 14px; }
+  .result-player strong + span { font-size: 12px; line-height: 21px; white-space: nowrap; }
+  .game-result-card .game-result-title { font-size: 26px; }
+  .game-container::before { background-size: auto 100%; }
+  .game-header .controls { gap: 6px; margin-inline: auto; }
+  .game-header .icon-btn { width: 38px; height: 35px; }
+  .header-timer-slot:empty { display: none; }
+  .game-main { padding-inline: 10px; }
+  .quest-track { min-height: 85px; }
+  .round-table { padding-bottom: 14px; }
+  .action-panel:not(.game-settlement) { padding: 12px; }
+  .left-stack > :is(.role-panel,.lobby-info) { background: var(--glass); padding: 14px; }
+  .collection { grid-template-columns: 38% minmax(0,1fr); }
+  .collection-shelf { grid-column: 1/-1; }
+  .collection-shelf { display: grid; grid-template-columns: 1fr 1fr; }
+  .collection-shelf .gallery-group { grid-column: 1/-1; }
+  .collection-shelf .icon-btn { grid-row: 3; justify-self: center; }
+  .exhibit h2 { font-size: 20px; }
+  .exhibit p { font-size: 13px; }
+  .collection .gallery-grid { gap: 7px; }
+  .game-settlement .result-roster { gap: 8px; }
+}

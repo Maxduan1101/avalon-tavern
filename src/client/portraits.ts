@@ -18,7 +18,7 @@ export function seatPortraitCell(position: number): number {
 
 export function seatPortraitMarkup(position: number, className = "", avatar?: Avatar): string {
   const cell = avatar && AVATARS.includes(avatar) ? AVATARS.indexOf(avatar) : seatPortraitCell(position);
-  return `<span class="portrait public-portrait inn-art ${avatar === "ice" ? "fumo-art " : ""}${className}" style="--portrait-x:${cell % 8 * 100 / 7}%;--portrait-y:${Math.floor(cell / 8) * 100}%" aria-hidden="true"></span>`;
+  return `<span class="portrait public-portrait inn-art ${avatar === "ice" ? "fumo-art " : avatar === "twin" ? "miku-art " : ""}${className}" style="--portrait-x:${cell % 8 * 100 / 7}%;--portrait-y:${Math.floor(cell / 8) * 100}%" aria-hidden="true"></span>`;
 }
 
 export function portraitMarkup(cell: number, className = ""): string {

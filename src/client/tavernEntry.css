@@ -156,3 +156,8 @@
 .inn-picture.fumo-art[data-preview=pending]::before {
   background: url('/assets/tavern/ice-fumo.png') center / contain no-repeat;
 }
+
+.portrait.public-portrait.inn-art.miku-art,
+.inn-picture.miku-art[data-preview=pending]::before {
+  background: url('/assets/tavern/twin-miku.png') center / contain no-repeat;
+}

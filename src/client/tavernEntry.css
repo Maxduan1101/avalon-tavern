@@ -1,4 +1,4 @@
-/* Both entrances use one atlas for the wardrobe and the interim selection. */
+/* The wardrobe and interim selection share the same portrait sources. */
 .portrait.public-portrait.inn-art {
   display: block; background-image: url('/assets/tavern/heads16.webp');
   background-size: 800% 200%; background-position: var(--portrait-x) var(--portrait-y);
@@ -150,4 +150,9 @@
   .inn-welcome .guise-grid { grid-template-columns:repeat(8,minmax(0,1fr)); gap:5px; }
   .inn-welcome .guise-grid button:nth-child(n) { grid-column:auto; border-radius:8px; }
   .inn-welcome .guise-grid button[aria-pressed=true] i { width:15px; height:15px; }
+}
+
+.portrait.public-portrait.inn-art.fumo-art,
+.inn-picture.fumo-art[data-preview=pending]::before {
+  background: url('/assets/tavern/ice-fumo.png') center / contain no-repeat;
 }

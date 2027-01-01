@@ -17,6 +17,8 @@ describe("Portrait atlas mapping", () => {
       expect(seatPortraitMarkup(seat)).toContain("public-portrait");
       expect(seatPortraitMarkup(seat)).not.toContain("portrait-guest");
     }
+    expect(seatPortraitMarkup(0, "", "ice")).toContain("fumo-art");
+    expect(seatPortraitMarkup(0, "", "twin")).not.toContain("fumo-art");
     expect(seatPortraitMarkup(9)).toContain(`--portrait-x:${100 / 7}%;--portrait-y:100%`);
     expect(seatPortraitMarkup(0, "", "twin")).toContain("--portrait-x:100%;--portrait-y:100%");
     expect(portraitMarkup(rolePortraitCell("merlin"))).not.toContain("portrait-guest");

@@ -68,7 +68,7 @@ npm run dev
 
 **等人时可以玩跳台。** 在 3D 圆桌上离座，跟着箭头依次跳上 1、2、3 号木桶。也可以直接点跳台助跑起跳。冲刺冷却 1.2 秒，空中也能冲刺。回座会重置个人进度，牌局不受影响。
 
-大厅可换 16 种造型，外观与隐藏身份各自独立。掷骰和放屁全桌可见。右上角喇叭可开启动作音效。浏览器支持 WebGL 2 时显示 3D 场景，图形能力受限时自动切换到平面视图，仍可正常对局。
+大厅可换 16 种造型，包括带冰翼和蓝色蝴蝶结的琪露诺 Fumo。外观与隐藏身份各自独立。掷骰和放屁全桌可见。右上角喇叭可开启动作音效。浏览器支持 WebGL 2 时显示 3D 场景，图形能力受限时自动切换到平面视图，仍可正常对局。
 
 <br clear="right">
 
@@ -120,7 +120,7 @@ npm run test:lobby
 
 - `node scripts/verify/tavern.mjs` 用五个浏览器会话检查触屏、动作、跳台和车队撤销。
 - `node scripts/verify/traffic.mjs` 测量首次入座、刷新、静置和走动产生的通信量。
-- `node scripts/build/tavern-portraits.mjs` 从 3D 模型重新渲染头像图集，会更新 `heads16.webp`。
+- `node scripts/build/tavern-portraits.mjs` 从 3D 模型重新渲染头像图集，会更新 `heads16.webp`。琪露诺 Fumo 的独立头像位于 `public/assets/tavern/ice-fumo.png`。
 
 欢迎提交 Issue 和 Pull Request。报告联机问题时请附浏览器、设备、人数、当前阶段和复现步骤，隐去口令、身份信息与真实玩家数据。
 

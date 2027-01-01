@@ -31,10 +31,10 @@ try {
     scene.add(key,rim,new T.HemisphereLight(0xfff5ed,0xffc6c4,1.84));
     AVATARS.forEach((avatar,i)=>{
       const actor=new Actor(costume(avatar));
-      const extent=({cat:1.12,goat:1.12,pig:.968,moss:1.19,kid:1.12,ice:1.09,twin:1.09,bun:1.08})[avatar] ?? 1.014;
+      const extent=({cat:1.12,goat:1.12,pig:.968,moss:1.19,kid:1.12,ice:1.24,twin:1.09,bun:1.08})[avatar] ?? 1.014;
       const cam=new T.OrthographicCamera(-extent,extent,extent,-extent,.1,16);
       cam.position.set(0,2.8,7);
-      cam.lookAt(0,avatar==="cat"?2.12:avatar==="kid"?2.06:1.94,0);
+      cam.lookAt(0,avatar==="ice"?2.135:avatar==="cat"?2.12:avatar==="kid"?2.06:1.94,0);
       scene.add(actor.root);
       actor.animate(250,.1,0,false,0,0,0,0);
       gpu.setViewport(i%8*size,(1-Math.floor(i/8))*size,size,size);

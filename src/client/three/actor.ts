@@ -4,13 +4,14 @@ import { makeTail } from "./tail";
 import { makeHead } from "./heads";
 import { dressCozy } from "./cozyHeads";
 import { dressStreet } from "./streetHeads";
+import { fumoBody } from "./fumo";
 import { dressSnow } from "./snowHeads";
 import { batch } from "./batch";
 
-const dye: Record<Avatar, [number, number, number]> = {
+const dye: Record<Exclude<Avatar, "ice">, [number, number, number]> = {
   moss:[0x252432,0x729844,0x201f2b], bun:[0xb0b6d9,0xe7e7f7,0xffdfcb],
   kid:[0x426292,0x284470,0xffc299], phone:[0xf2f1ef,0xd2d7e0,0xffd3b4],
-  ice:[0x4778ce,0xfffaf7,0xffe0c8], twin:[0xdef6ff,0x1cbee4,0xffebdf],
+  twin:[0xdef6ff,0x1cbee4,0xffebdf],
   pig: [0xab233a,0xffdd91,0xffac97], frog: [0x105c56,0xfdb83c,0x8ec947],
   cat: [0x543c94,0x55e4d4,0x383246], fox: [0x195266,0xffb02c,0x502b28],
   panda: [0x944038,0xe9c068,0x262436], rabbit: [0xb94261,0xffe1a0,0xffeee3],
@@ -28,16 +29,16 @@ function part(g:T.Group, color:number, x:number,y:number,z:number, w:number,h:nu
 }
 
 
-export function costume(avatar:Avatar) {
+function body(avatar: Exclude<Avatar, "ice">) {
   const [cloth,trim,fur] = dye[avatar];
   const coat = new T.Group();
   part(coat,cloth,0,1.06,0,.424,.455,.349);
-  const human = ["kid","phone","bun","ice","twin"].includes(avatar);
+  const human = ["kid","phone","bun","twin"].includes(avatar);
   if (avatar==="kid" || avatar==="phone") dressStreet(coat,avatar);
   else if (avatar==="moss" || avatar==="bun") dressCozy(coat,avatar);
-  else if (avatar==="ice" || avatar==="twin") {
+  else if (avatar==="twin") {
     part(coat,trim,0,1.36,0,.441,.148,.372);
-    dressSnow(coat,avatar);
+    dressSnow(coat);
   } else {
     part(coat,trim,0,1.36,0,.441,.148,.372);
     part(coat,dark,0,.869,0,.41,.122,.34,disc);
@@ -97,6 +98,11 @@ export function costume(avatar:Avatar) {
   part(boot,dark,0,-.346,.073,.178,.131,.26);
   part(boot,human?0xffebde:0x1d141a,0,-.422,.072,.179,.057,.248);
   part(boot,human?cloth:0xb96438,0,-.281,.219,.122,.038,.071);
+  return {coat, sleeve, hand:mitten, thigh, boot};
+}
+
+export function costume(avatar:Avatar) {
+  const {coat, sleeve, hand, thigh, boot} = avatar === "ice" ? fumoBody() : body(avatar);
   const head = makeHead(avatar);
   head.name = avatar;
   const joints = head.children.filter(c=>c.userData.blink || c.userData.wiggle);
@@ -107,7 +113,7 @@ export function costume(avatar:Avatar) {
   }
   batch(head);
   for (const joint of joints) head.add(joint);
-  return { head, tail:makeTail(avatar), hand:batch(mitten), coat:batch(coat), sleeve:batch(sleeve), thigh:batch(thigh), boot:batch(boot) };
+  return { head, tail:makeTail(avatar), hand:batch(hand), coat:batch(coat), sleeve:batch(sleeve), thigh:batch(thigh), boot:batch(boot) };
 }
 
 export class Actor {
@@ -133,8 +139,9 @@ export class Actor {
     this.tail.position.set(0,.862,-.313);
     this.root.add(this.tail);
     this.chest.add(outfit.coat.clone(),this.head);
-    this.head.position.set(0,1.99,.015);
-    this.head.scale.setScalar(1.16);
+    const plush = this.head.name === "ice";
+    this.head.position.set(0, plush ? 1.942 : 1.99, .015);
+    this.head.scale.setScalar(plush ? 1.215 : 1.16);
     for (const s of [-1,1]) {
       const arm=outfit.sleeve.clone(), leg=outfit.thigh.clone(), foot=outfit.boot.clone();
       arm.position.set(.399*s,1.266,0);
@@ -187,11 +194,12 @@ export class Actor {
     const roll=gas*.2+Math.sin(phase)*.023+step*drive*(.046+.028*sprint)-this.lead*.05*jump;
     this.chest.rotation.set(lean+gas*.264,step*drive*(.085+.061*sprint),roll,"YXZ");
     const phone=this.head.name==="phone", cuddle=this.head.name==="bun";
-    const tilt=phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
+    const plush=this.head.name==="ice";
+    const tilt=plush ? -.082 : phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
     this.head.rotation.set(
       tilt-.11*this.look+.046*Math.cos(phase)-lean*.73-.29*rise+.076*impact,
       .17*Math.sin(phase*.62)*(1-.74*run)-.1*step*drive,
-      .043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4,
+      (plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4,
     );
     const blink=Math.abs(((t+.67*idx)%(3.9+.23*(idx%5)))-.8);
     for (const joint of this.head.children) {
@@ -204,9 +212,9 @@ export class Actor {
     for(const {s,arm,paw,leg,foot} of this.limbs) {
       const swing=s*step*drive, recovery=drive*Math.max(0,-s*pass);
       const front=s===this.lead;
-      leg.rotation.x=-1.45*sit+(.565+.258*sprint)*swing-.38*recovery-.84*bend
+      leg.rotation.x=-(plush ? 1.535 : 1.45)*sit+(.565+.258*sprint)*swing-.38*recovery-.84*bend
         +jump*(front?-1.12:.12+.19*sprint);
-      foot.rotation.x=1.4*sit+.12*drive+(.92+.29*sprint)*recovery+1.46*bend
+      foot.rotation.x=(plush ? .018 : 1.4)*sit+.12*drive+(.92+.29*sprint)*recovery+1.46*bend
         +jump*(front?.68:1.02);
       // Project the boot sole onto the ground, including its rounded toe. This
       // also lets the hips sink naturally as both knees flex on landing.
@@ -220,6 +228,12 @@ export class Actor {
       arm.rotation.order="YXZ";
       arm.rotation.x=-.22-sit*1.2+.29*drive-(.68+.33*sprint)*swing+jump*(front?.63:-.55)-fling*.96;
       arm.rotation.z=s*(.218+jump*.43+.085*drive+.14*this.look);
+      // The plush sits with its feet pointing forward and hands resting by the skirt.
+      if (plush) {
+        arm.rotation.x += .85 * sit;
+        arm.rotation.z += s * (.064 - .228 * sit);
+        leg.rotation.z = s * .206 * sit;
+      }
       // Leave one hand on the phone or cushion even when throwing a die.
       if (phone || cuddle) {
         arm.rotation.x = T.MathUtils.lerp(phone ? -1.6 : -1.69,arm.rotation.x,fling);
@@ -230,7 +244,7 @@ export class Actor {
     }
     const bounce=drive*step*step*(.068+.04*sprint);
     const hips=seated?0:Math.max(bounce-.082*bend,(reach-.799)*(1-jump));
-    for(const {leg} of this.limbs) leg.position.y=.793+hips;
+    for(const {leg} of this.limbs) leg.position.y=.793+hips-(plush ? .126*sit : 0);
     // Rotate about the belt, keeping the waist connected to the legs at full tilt.
     this.chest.position.set(0,-.8,0).applyQuaternion(this.chest.quaternion);
     this.chest.position.y+=.8+hips+Math.sin(phase)*.023-.049*impact;

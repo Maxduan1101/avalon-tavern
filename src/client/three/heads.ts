@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { makeCozyHead } from "./cozyHeads";
 import { makeStreetHead } from "./streetHeads";
 import { fumoHead } from "./fumo";
-import { makeSnowHead } from "./snowHeads";
+import { mikuHead } from "./miku";
 import type { Avatar } from "../../shared/tavern";
 
 type Parent = THREE.Object3D;
@@ -477,7 +477,7 @@ export function makeHead(avatar: Avatar): THREE.Group {
   if (avatar === "moss" || avatar === "bun") return makeCozyHead(avatar);
   if (avatar === "kid" || avatar === "phone") return makeStreetHead(avatar);
   if (avatar === "ice") return fumoHead();
-  if (avatar === "twin") return makeSnowHead();
+  if (avatar === "twin") return mikuHead();
   const root = new THREE.Group();
   root.name = avatar;
   sculptors[avatar](root);

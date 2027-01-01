@@ -5,13 +5,12 @@ import { makeHead } from "./heads";
 import { dressCozy } from "./cozyHeads";
 import { dressStreet } from "./streetHeads";
 import { fumoBody } from "./fumo";
-import { dressSnow } from "./snowHeads";
+import { animateHair, mikuBody } from "./miku";
 import { batch } from "./batch";
 
-const dye: Record<Exclude<Avatar, "ice">, [number, number, number]> = {
+const dye: Record<Exclude<Avatar, "ice" | "twin">, [number, number, number]> = {
   moss:[0x252432,0x729844,0x201f2b], bun:[0xb0b6d9,0xe7e7f7,0xffdfcb],
   kid:[0x426292,0x284470,0xffc299], phone:[0xf2f1ef,0xd2d7e0,0xffd3b4],
-  twin:[0xdef6ff,0x1cbee4,0xffebdf],
   pig: [0xab233a,0xffdd91,0xffac97], frog: [0x105c56,0xfdb83c,0x8ec947],
   cat: [0x543c94,0x55e4d4,0x383246], fox: [0x195266,0xffb02c,0x502b28],
   panda: [0x944038,0xe9c068,0x262436], rabbit: [0xb94261,0xffe1a0,0xffeee3],
@@ -29,17 +28,14 @@ function part(g:T.Group, color:number, x:number,y:number,z:number, w:number,h:nu
 }
 
 
-function body(avatar: Exclude<Avatar, "ice">) {
+function body(avatar: Exclude<Avatar, "ice" | "twin">) {
   const [cloth,trim,fur] = dye[avatar];
   const coat = new T.Group();
   part(coat,cloth,0,1.06,0,.424,.455,.349);
-  const human = ["kid","phone","bun","twin"].includes(avatar);
+  const human = ["kid","phone","bun"].includes(avatar);
   if (avatar==="kid" || avatar==="phone") dressStreet(coat,avatar);
   else if (avatar==="moss" || avatar==="bun") dressCozy(coat,avatar);
-  else if (avatar==="twin") {
-    part(coat,trim,0,1.36,0,.441,.148,.372);
-    dressSnow(coat);
-  } else {
+  else {
     part(coat,trim,0,1.36,0,.441,.148,.372);
     part(coat,dark,0,.869,0,.41,.122,.34,disc);
     part(coat,gold,0,.869,.334,.098,.072,.036);
@@ -101,11 +97,14 @@ function body(avatar: Exclude<Avatar, "ice">) {
   return {coat, sleeve, hand:mitten, thigh, boot};
 }
 
+type Outfit = ReturnType<typeof body> & {leftSleeve?:T.Group; skirt?:T.Mesh};
+
 export function costume(avatar:Avatar) {
-  const {coat, sleeve, hand, thigh, boot} = avatar === "ice" ? fumoBody() : body(avatar);
+  const outfit: Outfit = avatar === "ice" ? fumoBody() : avatar === "twin" ? mikuBody() : body(avatar);
   const head = makeHead(avatar);
   head.name = avatar;
-  const joints = head.children.filter(c=>c.userData.blink || c.userData.wiggle);
+  const joints = head.children.filter(({userData: part}) =>
+    part.blink || part.wiggle || part.eye || part.mouth || part.ponytail);
   for (const joint of joints) {
     head.remove(joint);
     batch(joint as T.Group);
@@ -113,13 +112,17 @@ export function costume(avatar:Avatar) {
   }
   batch(head);
   for (const joint of joints) head.add(joint);
-  return { head, tail:makeTail(avatar), hand:batch(hand), coat:batch(coat), sleeve:batch(sleeve), thigh:batch(thigh), boot:batch(boot) };
+  for (const part of [outfit.coat, outfit.sleeve, outfit.leftSleeve, outfit.hand, outfit.thigh, outfit.boot]) {
+    if (part) batch(part);
+  }
+  return { head, tail:makeTail(avatar), ...outfit };
 }
 
 export class Actor {
   root = new T.Group();
   private chest = new T.Group();
   private head:T.Group;
+  private skirt?:T.Mesh;
   private lead=1;
   private tail:T.Group;
   private look=0;
@@ -139,17 +142,22 @@ export class Actor {
     this.tail.position.set(0,.862,-.313);
     this.root.add(this.tail);
     this.chest.add(outfit.coat.clone(),this.head);
-    const plush = this.head.name === "ice";
-    this.head.position.set(0, plush ? 1.942 : 1.99, .015);
-    this.head.scale.setScalar(plush ? 1.215 : 1.16);
+    if (outfit.skirt) {
+      this.skirt = outfit.skirt.clone();
+      this.chest.add(this.skirt);
+    }
+    const plush = this.head.name === "ice", miku = this.head.name === "twin";
+    this.head.position.set(0, miku ? 2.066 : plush ? 1.942 : 1.99, .015);
+    this.head.scale.setScalar(miku ? 1.136 : plush ? 1.215 : 1.16);
     for (const s of [-1,1]) {
-      const arm=outfit.sleeve.clone(), leg=outfit.thigh.clone(), foot=outfit.boot.clone();
-      arm.position.set(.399*s,1.266,0);
+      const sleeve = s === 1 && outfit.leftSleeve ? outfit.leftSleeve : outfit.sleeve;
+      const arm=sleeve.clone(), leg=outfit.thigh.clone(), foot=outfit.boot.clone();
+      arm.position.set((miku ? .287 : .399)*s, miku ? 1.251 : 1.266, 0);
       const paw=outfit.hand.clone();
       paw.position.y=-.279;
       paw.scale.x=-s;
       arm.add(paw);
-      leg.position.set(.184*s,.793,0);
+      leg.position.set((miku ? .137 : .184)*s,.793,0);
       foot.position.set(0,-.32,0);
       leg.add(foot);
       this.root.add(leg);
@@ -195,14 +203,22 @@ export class Actor {
     this.chest.rotation.set(lean+gas*.264,step*drive*(.085+.061*sprint),roll,"YXZ");
     const phone=this.head.name==="phone", cuddle=this.head.name==="bun";
     const plush=this.head.name==="ice";
-    const tilt=plush ? -.082 : phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
+    const miku=this.head.name==="twin";
+    const tilt=miku ? -.114 : plush ? -.082 : phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
     this.head.rotation.set(
       tilt-.11*this.look+.046*Math.cos(phase)-lean*.73-.29*rise+.076*impact,
       .17*Math.sin(phase*.62)*(1-.74*run)-.1*step*drive,
-      (plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4,
+      (miku ? -.008-.105*toss : plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4,
     );
     const blink=Math.abs(((t+.67*idx)%(3.9+.23*(idx%5)))-.8);
+    const wink=miku && (jump>.48 || toss>.74);
     for (const joint of this.head.children) {
+      if(joint.userData.eye) {
+        const shut=wink ? joint.userData.eye>0 : blink<.062;
+        joint.visible=shut===joint.userData.closed;
+      }
+      if(joint.userData.mouth) joint.visible=joint.userData.mouth===(wink ? "laugh" : "smile");
+      if(joint.userData.ponytail) animateHair(joint,dt,phase,run,sprint,jump,rise,impact,sit,this.head.rotation);
       if(joint.userData.blink) joint.scale.y=Math.min(1,.05+blink*10);
       if(joint.userData.wiggle) joint.rotation.z=joint.userData.rest+Math.sign(joint.position.x||1)*(
         .041*Math.sin(phase)+.16*jump+.19*rise+(.13+.08*sprint)*drive*pass-.14*impact);
@@ -220,9 +236,12 @@ export class Actor {
       // also lets the hips sink naturally as both knees flex on landing.
       const pitch=foot.rotation.x+leg.rotation.x;
       const c=Math.cos(pitch), sn=Math.sin(pitch);
-      reach=Math.max(reach,.32*Math.cos(leg.rotation.x)+.422*c+.072*sn+Math.hypot(.057*c,.248*sn));
+      const shin = .32*Math.cos(leg.rotation.x);
+      reach = Math.max(reach, miku
+        ? shin + (.462*c + .054*sn + Math.hypot(.018*c, .17*sn))
+        : shin + .422*c + .072*sn + Math.hypot(.057*c, .248*sn));
 
-      const fling=s===-1?toss*Math.sin(Math.min(1,age*1.55)*Math.PI):0;
+      const fling=s===-1?toss*Math.sin(Math.min(1,age*1.55)*Math.PI)*(miku?1-jump:1):0;
       paw.rotation.x=-.18-drive*(.45+.36*sprint)-jump*.19-fling*.74;
       paw.rotation.z=s*(.06+.11*drive);
       arm.rotation.order="YXZ";
@@ -234,6 +253,15 @@ export class Actor {
         arm.rotation.z += s * (.064 - .228 * sit);
         leg.rotation.z = s * .206 * sit;
       }
+      if(miku) {
+        arm.rotation.x+=.693*sit+.225*(1-sit)*(1-drive)*(1-jump);
+        paw.rotation.x+=.136*(1-sit)*(1-drive)*(1-jump);
+        arm.rotation.z+=s*(.063-.262*sit+.126*jump+fling*1.16);
+        if(s===-1) arm.rotation.x+=fling*.44;
+        leg.rotation.z=s*.052*sit;
+        const fold=this.skirt?.morphTargetInfluences;
+        if(fold) fold[s<0?0:1]=T.MathUtils.smoothstep(lean-leg.rotation.x,.214,1.45)*(.89-.135*sit);
+      }
       // Leave one hand on the phone or cushion even when throwing a die.
       if (phone || cuddle) {
         arm.rotation.x = T.MathUtils.lerp(phone ? -1.6 : -1.69,arm.rotation.x,fling);
@@ -244,7 +272,7 @@ export class Actor {
     }
     const bounce=drive*step*step*(.068+.04*sprint);
     const hips=seated?0:Math.max(bounce-.082*bend,(reach-.799)*(1-jump));
-    for(const {leg} of this.limbs) leg.position.y=.793+hips-(plush ? .126*sit : 0);
+    for(const {leg} of this.limbs) leg.position.y=.793+hips-(plush ? .126 : miku ? .084 : 0)*sit;
     // Rotate about the belt, keeping the waist connected to the legs at full tilt.
     this.chest.position.set(0,-.8,0).applyQuaternion(this.chest.quaternion);
     this.chest.position.y+=.8+hips+Math.sin(phase)*.023-.049*impact;

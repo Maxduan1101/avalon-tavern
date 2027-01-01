@@ -5,7 +5,7 @@ import { escapeHtml } from "./viewHelpers";
 
 const AVATAR_KEY = "avalon-tavern-avatar";
 const names: Record<Avatar, string> = {
-  moss: "薄荷黑猫", kid: "小悟空", phone: "白衫少年", bun: "团子和橘子", ice: "琪露诺 Fumo", twin: "双马尾初音",
+  moss: "薄荷黑猫", kid: "小悟空", phone: "白衫少年", bun: "团子和橘子", ice: "琪露诺 Fumo", twin: "初音未来",
   pig: "歪冠猪王", frog: "豆芽蛙", cat: "星帽猫巫", fox: "狐狸游侠", panda: "熊猫师父",
   rabbit: "垂耳兔", shark: "鲨鱼船长", owl: "猫头鹰学者", dog: "金毛骑士", goat: "山羊长老",
 };
@@ -62,7 +62,7 @@ export function bindAvatarPicker(root: ParentNode, signal?: AbortSignal, change:
   function syncPortrait() {
     if (!hero || hero.dataset.preview !== "pending") return;
     const sprite = root.querySelector<HTMLElement>("[data-avatar][aria-pressed=true] .inn-art");
-    hero.classList.toggle("fumo-art", !!sprite?.classList.contains("fumo-art"));
+    for (const art of ["fumo-art", "miku-art"]) hero.classList.toggle(art, !!sprite?.classList.contains(art));
     if (sprite) for (const prop of ["--portrait-x", "--portrait-y"]) {
       hero.style.setProperty(prop, sprite.style.getPropertyValue(prop));
     }

@@ -18,9 +18,17 @@ export function batch(group: T.Group, shadows = true): T.Group {
     if (!geom.attributes.normal) geom.computeVertexNormals();
     let mat = child.material;
     if (mat instanceof T.MeshStandardMaterial && !mat.map && !mat.emissive.getHex() && !mat.transparent) {
-      const paint = new Float32Array(count * 3);
-      for (let i = 0; i < paint.length; i += 3) mat.color.toArray(paint, i);
-      geom.setAttribute("color", new T.BufferAttribute(paint, 3));
+      const colors = mat.vertexColors && geom.getAttribute("color");
+      if (colors) {
+        // A painted lock can fade through several shades in a single draw.
+        for (let i = 0; i < count; i++) {
+          colors.setXYZ(i, colors.getX(i) * mat.color.r, colors.getY(i) * mat.color.g, colors.getZ(i) * mat.color.b);
+        }
+      } else {
+        const paint = new Float32Array(count * 3);
+        for (let i = 0; i < paint.length; i += 3) mat.color.toArray(paint, i);
+        geom.setAttribute("color", new T.BufferAttribute(paint, 3));
+      }
       mat = mat.metalness > .2 ? brass : clay;
     }
     if (!mat.map) geom.deleteAttribute("uv");

@@ -1,3 +1,11 @@
+import type { LeaderboardPage } from "../../shared/leaderboard";
+
+export interface LeaderboardView {
+  page: number;
+  result?: LeaderboardPage;
+  failed?: boolean;
+}
+
 export type LandingMode = "create" | "join";
 
 export interface LandingDraft {
@@ -9,6 +17,7 @@ export interface LandingDraft {
 /** State that is intentionally local to the current browser view. */
 export class UiStateStore {
   mobileView: "table" | "identity" | "records" = "table";
+  leaderboard: LeaderboardView | null = null;
   toastTimer: number | null = null;
   pendingTeam = new Set<string>();
   pendingTeamDraftKey = "";
@@ -43,6 +52,7 @@ export class UiStateStore {
 
   resetSessionView(): void {
     this.mobileView = "table";
+    this.leaderboard = null;
     this.pendingTeam.clear();
     this.pendingTeamDraftKey = "";
     this.pendingQuestIndex = 0;

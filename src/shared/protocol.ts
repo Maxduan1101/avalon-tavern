@@ -1,9 +1,9 @@
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const COMMAND_TTL_MS = 10 * 60_000;
 export const COMMAND_EVENTS = [
   "room:create", "room:join", "room:addAI", "room:setPlayerCount", "player:setReady", "player:avatar",
   "room:start", "player:kick", "room:dissolve", "room:restart", "room:leave",
-  "team:propose", "team:withdraw", "vote:submit", "mission:submit", "assassin:choose", "speech:end",
+  "night:act", "team:propose", "team:withdraw", "vote:submit", "mission:submit", "gun:draw", "assassin:choose", "speech:end",
 ] as const;
 export type CommandEvent = typeof COMMAND_EVENTS[number];
 const commands = new Set<string>(COMMAND_EVENTS);

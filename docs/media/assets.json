@@ -443,13 +443,14 @@
       ],
       "license": "Third-party game assets, excluded from the MIT code license",
       "approval": "contributor-confirmed",
-      "reviewedBy": "Asset contributor (public distribution with this project)",
+      "reviewedBy": "QuteJerry (contributor declaration for distribution with this project)",
       "reviewedOn": "2027-01-02",
       "evidence": [
+        "https://github.com/Maxduan1101/avalon-tavern/blob/0deeb28e684480824c4f8713f642a4400031de1b/docs/media/assets.json#L444-L452",
         "THIRD_PARTY_NOTICES.md",
         "public/assets/LICENSE.md"
       ],
-      "notes": "由贡献者提供，基于《骗子酒馆》的动物及左轮素材整理为网页运行文件。贡献者确认本批文件可随本项目公开分发。其他用途请另行确认许可。",
+      "notes": "由贡献者提供，基于《骗子酒馆》的动物及左轮素材整理为网页运行文件。QuteJerry 在 PR #8 中确认可随本项目公开分发，仓库未附独立的原权利人授权文件。其他用途请另行确认许可。",
       "reviewedFiles": [
         {
           "file": "public/assets/animals/A103_n.jpg",

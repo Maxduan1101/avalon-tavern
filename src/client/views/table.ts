@@ -207,7 +207,7 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
         <button type="button" data-camera="reset" title="恢复座位视角（R）">${icon("orbit",16)}复位</button>
         <button type="button" data-neck="menu" aria-expanded="false" hidden>${icon("dice",16)}动作</button>
       </div>
-      <div class="look-lock" aria-hidden="true"><i></i><span>自由环视　<kbd>Esc</kbd> 释放鼠标</span></div>
+      <div class="look-lock" aria-hidden="true"><i></i><span>自由环视 <kbd>Esc</kbd> 释放鼠标</span></div>
       <div class="head-pad" hidden aria-label="座位动作" role="group">
         <button data-neck="KeyW">伸头 <kbd>W</kbd></button><button data-neck="KeyS">缩短 <kbd>S</kbd></button>
         <button data-neck="KeyR">收回 <kbd>R</kbd></button>

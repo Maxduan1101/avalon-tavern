@@ -1,6 +1,6 @@
 import { type Server, type Socket } from "socket.io";
 import type { TableView } from "../../shared/tableFrame";
-import { decodeWalk, type WalkPacket } from "../../shared/walkPlan";
+import { along, decodeWalk, type WalkPacket, type WalkPlan } from "../../shared/walkPlan";
 import { mustSit, seatSpot, toUnit, toWorld } from "../../shared/floorPlan";
 import { buildFrame } from "./tableFrame";
 import crypto, { createHash } from "node:crypto";
@@ -189,11 +189,13 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       });
     });
 
-    // Broadcast one cup event per accepted action, including the final pour.
+    // Broadcast just the accepted change, including to the player who made it.
     socket.on("s", (op: SceneOp, ack: (result: AckPayload) => void) => {
       runAck(ack, () => {
         const { roomCode, playerId } = liveSeat();
-        const echo = roomService.saloonAct(roomCode, playerId, socket.data.pos, op);
+        const pos: { x: number; z: number; plan?: WalkPlan } | undefined = socket.data.pos;
+        const current = pos?.plan ? toWorld(along(pos.plan, Date.now())) : pos;
+        const echo = roomService.saloonAct(roomCode, playerId, current, op);
         io.to(roomCode).emit("table:scene", echo);
         return {};
       });
@@ -221,7 +223,9 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
           return {};
         }
         const end = pose.route ?? pose;
-        socket.data.pos = pose.seated ? undefined : toWorld(end);
+        // Reach follows the walker. The route endpoint is only a prediction until arrival.
+        socket.data.pos = pose.seated ? undefined : toWorld(pose);
+        if (pose.route) socket.data.pos.plan = { origin: pose, target: pose.route, at: Date.now() };
         // Late joiners and legacy peers need only the final resting position.
         const resting: TableMove = { playerId, x: end.x, y: end.y, seated: pose.seated, jump: false };
         socket.data.tableMove = pose.seated ? undefined : resting;

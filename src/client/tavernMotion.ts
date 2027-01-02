@@ -1,8 +1,9 @@
 import type { PlayerPublic } from "../shared/game";
 import type { MovePose, TableMove } from "../shared/tavern";
 import { along, MAX_TRAVEL_MS, type Point, type WalkPlan } from "../shared/walkPlan";
-import { findPath, settle, toUnit, toWorld } from "../shared/floorPlan";
-import { HOP_MS, JUMP_V, WALK_SPEED, step, underfoot, type Move } from "../shared/parkour";
+import type { DrinkEffects } from "../shared/drinks";
+import { airspace, findPath, settle, toUnit, toWorld } from "../shared/floorPlan";
+import { canFly, FLIGHT_HEIGHT, stride, HOP_MS, JUMP_V, WALK_SPEED, step, underfoot, type Move } from "../shared/parkour";
 import "./tavernMotion.css";
 
 export type Motion = {
@@ -11,6 +12,7 @@ export type Motion = {
   plan?: WalkPlan;
   pawn?: HTMLElement;
   jumpAt?: number;
+  flying?: boolean;
   idleTimer?: number;
   /** Heading in radians for DOM pawns. */
   yaw?: number;
@@ -56,7 +58,7 @@ function keyboard(held: Set<string>) {
     Number(held.has("down")) - Number(held.has("up")), 1);
 }
 type WorldPoint = { x: number; z: number };
-type LocalPose = Move & { yaw: number };
+type LocalPose = Move & { yaw: number; flying?: boolean };
 const packetMs = 1000 / 6;
 const editor = "input,textarea,select,[contenteditable=true]";
 const overlay = "dialog[open],.modal-overlay,.role-reveal-overlay,.game-result-overlay,.mission-result-overlay";
@@ -115,7 +117,7 @@ export class TavernMotion {
   private rules: MotionRules = { seated: false, free: true };
   /** World-unit simulation for 3D roaming. */
   private sim?: LocalPose;
-  private lastPublished?: Point;
+  private lastPublished?: MovePose;
   private driveVector: Point = { x: 0, y: 0 };
   private simFrame = 0;
   private lastTick = 0;
@@ -333,7 +335,20 @@ export class TavernMotion {
   }
 
   jump(): void {
-    if (!this.world?.live || !this.canMove() || this.sim?.grounded === false) return;
+    if (!this.world?.live || !this.canMove()) return;
+    if (this.flight) {
+      const sim = this.startSim(false);
+      if (!sim.grounded && !sim.flying) return;
+      this.cancelRoute();
+      sim.flying = !sim.flying;
+      sim.grounded = false;
+      sim.vy = 0;
+      if (!sim.flying) sim.vx = sim.vz = 0;
+      this.publishSim(false);
+      this.updateJumpButton();
+      return;
+    }
+    if (this.sim?.grounded === false) return;
     const sim = this.startSim(false);
     sim.vy = JUMP_V;
     sim.grounded = false;
@@ -357,7 +372,7 @@ export class TavernMotion {
   roamTo(x: number, z: number): void {
     if (!this.world?.live || !this.canMove()) return;
     const sim = this.startSim();
-    const path = findPath(sim, { x, z });
+    const path = sim.flying ? [airspace(x, z)] : findPath(sim, { x, z });
     this.queue = path;
     this.goal = toUnit(path.at(-1)!.x, path.at(-1)!.z);
   }
@@ -383,7 +398,8 @@ export class TavernMotion {
   }
 
   reset(): void {
-    this.briskUntil=0;
+    this.flight = false;
+    this.stride = 1;
     this.walking=false;
     this.stop(false);
     if (this.remoteFrame) window.cancelAnimationFrame(this.remoteFrame);
@@ -410,11 +426,12 @@ export class TavernMotion {
     }
     // The server may replay a walker's position just before the first snapshot.
     const motion = this.motion(pose.playerId);
+    motion.flying = !pose.seated && pose.flying;
     motion.position = pose.seated ? undefined : { x: pose.x, y: pose.y };
     motion.plan = motion.position && pose.route ? { origin: motion.position, target: pose.route, at: performance.now() } : undefined;
     if (motion.plan && !this.remoteFrame) this.remoteFrame = window.requestAnimationFrame(this.advancePeers);
     if (pose.jump) motion.jumpAt = performance.now();
-    else if (pose.seated) motion.jumpAt = undefined;
+    else if (pose.seated || pose.flying) motion.jumpAt = undefined;
     this.paint(pose.playerId, motion, !pose.seated);
   }
 
@@ -486,6 +503,7 @@ export class TavernMotion {
     const motion = this.motions.get(this.self);
     if (!motion) { this.markRoaming(false); return; }
     motion.position = motion.plan = undefined;
+    motion.flying = false;
     motion.jumpAt = undefined;
     motion.moving = false;
     this.paint(this.self, motion);
@@ -540,7 +558,7 @@ export class TavernMotion {
     motion.position = toUnit(sim.x, sim.z);
     motion.moving = Math.hypot(sim.x - beforeX, sim.z - beforeZ) > .0005;
     motion.yaw = sim.yaw;
-    const busy = wish.x || wish.y || this.queue.length || !sim.grounded || Math.hypot(sim.vx, sim.vz) > .08;
+    const busy = wish.x || wish.y || this.queue.length || (sim.flying ? sim.y < FLIGHT_HEIGHT : !sim.grounded) || Math.hypot(sim.vx, sim.vz) > .08;
     if (busy) {
       if (motion.moving) this.throttledPublish();
       this.simFrame = window.requestAnimationFrame(this.tickSim);
@@ -552,19 +570,28 @@ export class TavernMotion {
     this.onSelf?.();
   };
 
-  private briskUntil=0;
-  private stride=1;
-  boost(stride:number,ms:number){
-    const now=performance.now();
-    if (now>=this.briskUntil || stride>=this.stride) {
-      this.stride=stride;this.briskUntil=now+ms;
-    }
+  private stride = 1;
+  private flight = false;
+
+  setEffects(effects?: DrinkEffects) {
+    this.stride = stride(effects);
+    this.flight = canFly(effects);
+    if (!this.flight && this.sim?.flying) this.sit();
+    this.updateJumpButton();
+  }
+
+  private updateJumpButton() {
+    const button = this.root.querySelector<HTMLButtonElement>("[data-move=jump]");
+    if (!button) return;
+    const label = this.flight && this.world?.live ? (this.sim?.flying ? "降落" : "起飞") : "跳跃";
+    button.title = "空格" + label;
+    if (button.lastChild?.nodeType === Node.TEXT_NODE) button.lastChild.textContent = label;
   }
 
   private advanceSim(sim: LocalPose, wish: Point, yaw: number, dt: number) {
     let dir: WorldPoint;
     let speed: number | undefined;
-    const pace=WALK_SPEED*(performance.now()<this.briskUntil?this.stride:1);
+    const pace = WALK_SPEED * (this.stride + (sim.flying ? .45 : 0));
     if (wish.x || wish.y) {
       dir = this.worldDrive(wish, yaw);
       // Push the stick further, walk faster: half travel is half speed, full travel (and the keyboard) is the full pace.
@@ -585,7 +612,7 @@ export class TavernMotion {
         speed = Math.min(pace, d * 9);
       }
     } else dir = { x: 0, z: 0 };
-    const next = step(sim, dir.x, dir.z, dt, speed);
+    const next = step(sim, dir.x, dir.z, dt, speed, sim.flying);
     const moved = Math.hypot(next.x - sim.x, next.z - sim.z);
     if (moved > .0005 && (dir.x || dir.z)) sim.yaw = Math.atan2(dir.x, dir.z);
     Object.assign(sim, next);
@@ -603,12 +630,16 @@ export class TavernMotion {
     window.clearTimeout(this.pending);
     this.pending = undefined;
     const origin = toUnit(sim.x, sim.z);
-    if (!jump && this.lastPublished?.x === origin.x && this.lastPublished.y === origin.y) return;
-    this.lastPublished = origin;
+    if (!jump && this.lastPublished?.x === origin.x && this.lastPublished.y === origin.y &&
+        !!this.lastPublished.flying === !!sim.flying) return;
     this.lastSent = performance.now();
     const pose: MovePose = { x: origin.x, y: origin.y, jump, seated: false };
+    if (sim.flying) pose.flying = true;
+    this.lastPublished = pose;
     this.sendMove(pose);
     const motion = this.motion(this.self);
+    motion.flying = sim.flying;
+    if (sim.flying) motion.jumpAt = undefined;
     if (jump) motion.jumpAt = this.lastSent;
   }
 
@@ -711,7 +742,8 @@ export class TavernMotion {
       // A background tab may not get another animation frame until much later.
       // Land immediately when interrupted, leaving ordinary key/stick releases
       // to finish their jump in the frame loop.
-      if (send && !sim.grounded) {
+      if (send && sim.flying) sim.y = FLIGHT_HEIGHT;
+      else if (send && !sim.grounded) {
         const top = underfoot(sim.x, sim.z);
         if (!top || top > sim.y) Object.assign(sim, settle(sim.x, sim.z));
         sim.y = underfoot(sim.x, sim.z);
@@ -758,6 +790,7 @@ export class TavernMotion {
   }
 
   private markRoaming(active: boolean): void {
+    this.updateJumpButton();
     if (!this.stage) return;
     for (const el of [this.stage, this.root.querySelector("[data-move=sit]"), this.root.querySelector(".inn-controls")]) {
       if (active) el?.setAttribute("data-roaming", "true");

@@ -4,6 +4,8 @@ import { lockedEvilWin } from "../../shared/game";
 import { profileSchema } from "../../shared/tableProfile";
 import { houseSchema } from "../../shared/houseRules";
 import { NIGHT_STEPS } from "../../shared/night";
+import { KICKS } from "../../shared/drinks";
+import { RoomSaloon } from "../saloon";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { MAX_AWAY_RECORDS, type RoomInternal, type RoomTimerInternal } from "../roomTypes";
@@ -11,6 +13,10 @@ import { MAX_AWAY_RECORDS, type RoomInternal, type RoomTimerInternal } from "../
 const id = z.string().regex(/^p_[a-f0-9]{24}$/);
 const stamp = z.number().int().nonnegative();
 const tally = z.strictObject({ wins: stamp, losses: stamp });
+const drinkEffects = z.strictObject({
+  kinds: z.array(z.enum(KICKS)).min(1).max(KICKS.length).refine(kinds => new Set(kinds).size === kinds.length),
+  grade: z.literal([1, 2, 3, 4, 5]),
+});
 const role = z.enum(["merlin", "percival", "servant", "assassin", "morgana", "mordred", "oberon", "minion"]);
 const timer = z.strictObject({
   kind: z.enum(["reveal", "team", "vote", "proposalResult", "mission", "missionResult", "speech", "assassin"]),
@@ -43,6 +49,7 @@ export const roomSnapshotSchema = z.strictObject({
   phase: z.enum(["lobby", "reveal", "team", "vote", "proposalResult", "mission", "missionResult", "speech", "assassin", "result"]),
   targetPlayerCount: z.number().int().min(5).max(10),
   awayRecords: z.array(z.strictObject({ name: z.string().min(1).max(16), record: tally })).max(MAX_AWAY_RECORDS).optional(),
+  drinkEffects: z.record(id, drinkEffects).optional(),
   players: z.array(z.strictObject({
     id, sessionToken: z.string().regex(/^s_[a-f0-9]{24}$/), name: z.string().min(1).max(16),
     avatar: z.preprocess(normalizeAvatar, z.enum(AVATARS)).optional(),
@@ -62,6 +69,10 @@ export const roomSnapshotSchema = z.strictObject({
   origin: z.string().max(128).nullable(),
   recovery: z.strictObject({ deadline: stamp, remainingMs: stamp.max(120000), timer: timer.nullable(), expectedPlayerIds: z.array(id).max(10) }).optional(),
 }).superRefine((room, ctx) => {
+  const ids = new Set(room.players.map(player => player.id));
+  if (room.drinkEffects && Object.keys(room.drinkEffects).some(key => !ids.has(key))) {
+    ctx.addIssue({ code: "custom", message: "Invalid drink effect owner." });
+  }
   if (room.victoryCredited && (room.phase !== "assassin" || !lockedEvilWin(room) || room.players.some(p => !p.record))) {
     ctx.addIssue({ code: "custom", message: "Invalid post-victory score." });
   }
@@ -75,7 +86,6 @@ export const roomSnapshotSchema = z.strictObject({
       ctx.addIssue({code:"custom",message:"Invalid empty private lobby."});
     return;
   }
-  const ids = new Set(room.players.map(player => player.id));
   const references = [room.hostId, ...room.proposal, ...room.speechOrder, ...room.votes.map(vote => vote[0]), ...room.missionVotes.map(vote => vote[0]), ...(room.recovery?.expectedPlayerIds ?? [])];
   if (ids.size !== room.players.length || references.some(value => !ids.has(value)) || room.leaderIndex >= room.players.length || room.players.length > room.targetPlayerCount) {
     ctx.addIssue({ code: "custom", message: "Invalid room membership." });
@@ -124,7 +134,9 @@ function savedTimer(value: RoomTimerInternal | null | undefined): SavedTimer | n
 }
 
 export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSnapshot {
+  const drinkEffects = room.saloon?.savedEffects();
   return {
+    ...(drinkEffects ? { drinkEffects } : {}),
     ...(room.tableRules?{tableRules:structuredClone(room.tableRules),profiles:structuredClone(room.profiles??{})}:{}),
     ...(room.house?{house:[...room.house]}:{}),
     ...(room.gun!==undefined?{gun:room.gun?{...room.gun}:null}:{}),
@@ -145,8 +157,9 @@ export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSna
 
 export function roomFromSnapshot(snapshot: RoomSnapshot, localUrls: string[]): RoomInternal {
   // `night` is stored in its saved form; RoomManager restores the live engine state.
-  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, night: _night, ...state } = structuredClone(snapshot);
+  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, night: _night, drinkEffects, ...state } = structuredClone(snapshot);
   // Assign a stable appearance to seats from pre-avatar saves.
   const players = state.players.map(player => ({ ...player, avatar: player.avatar ?? avatarForSeat(player.position) }));
-  return { ...state, players, instanceId: snapshot.instanceId ?? snapshot.phaseId.slice("phase_".length), localUrls, votes: new Map(snapshot.votes), missionVotes: new Map(snapshot.missionVotes), timer: null };
+  return { ...state, players, ...(drinkEffects ? { saloon: new RoomSaloon(drinkEffects) } : {}),
+    instanceId: snapshot.instanceId ?? snapshot.phaseId.slice("phase_".length), localUrls, votes: new Map(snapshot.votes), missionVotes: new Map(snapshot.missionVotes), timer: null };
 }

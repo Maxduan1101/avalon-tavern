@@ -114,8 +114,8 @@ const avatar = z.preprocess(normalizeAvatar, z.enum(AVATARS));
 const coordinate = z.number().min(0).max(1);
 const startCoord = z.int().min(0).max(1000);
 const endCoord = z.int().min(-2000).max(3000);
-// Flags: 1 jumping, 2 seated. A seated pose carries no route.
-const walkFlags = [0, 1, 2, 3];
+// 4 is sustained flight, mutually exclusive with jumping (1) and sitting (2).
+const walkFlags = [0, 1, 2, 3, 4];
 const schemas: Record<string, z.ZodType> = {
   h: z.strictObject({
     x: z.number(), y: z.number().min(-.58).max(2.1), z: z.number(),
@@ -124,7 +124,7 @@ const schemas: Record<string, z.ZodType> = {
   }).refine(p => Math.hypot(p.x,p.y,p.z) <= MAX_REACH + .002),
   m: z.union([
     z.tuple([startCoord, startCoord, z.literal(walkFlags)]),
-    z.tuple([startCoord, startCoord, z.literal(walkFlags.filter(flag => !(flag & 2))),
+    z.tuple([startCoord, startCoord, z.literal([0, 1]),
       endCoord, endCoord, z.int().min(1).max(MAX_TRAVEL_MS)]),
   ]),
   g: z.strictObject({ gesture: z.enum(GESTURES) }),
@@ -138,6 +138,11 @@ const schemas: Record<string, z.ZodType> = {
   "player:gesture": z.strictObject({ ...auth, gesture: z.enum(GESTURES) }),
   "player:move": z.strictObject({ ...auth, x: coordinate, y: coordinate, jump: z.boolean(), seated: z.boolean() }),
   "player:kick": z.strictObject({ ...auth, targetId: playerId }),
+  "team:draft": z.strictObject({
+    phaseId: z.string().regex(/^phase_[a-f0-9]{32}$/),
+    questIndex: z.int().min(0).max(4),
+    seats: z.array(z.int().min(0).max(9)).max(10),
+  }),
   "team:propose": z.strictObject({ ...auth, team: z.array(playerId).min(1).max(10), questIndex: z.number().int().min(0).max(4).optional() }),
   "vote:submit": z.strictObject({ ...auth, approved: z.boolean() }),
   "mission:submit": z.strictObject({ ...auth, failed: z.boolean() }),
@@ -202,7 +207,7 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
         (!socket.data.lean || !socket.data.playerId || !socket.data.roomCode || packet.length !== (typeof ack === "function" ? 3 : 2))) {
       reject("请先恢复当前玩家会话。"); return;
     }
-    if (!parsed || (event !== "m" && event !== "h" && typeof ack !== "function") || (event === "s" && packet.length !== 3)) {
+    if (!parsed || (event !== "m" && event !== "h" && typeof ack !== "function") || ((event === "s" || event === "team:draft") && packet.length !== 3)) {
       reject("请求格式不正确。"); return;
     }
     if (["room:create", "room:join"].includes(event)) {

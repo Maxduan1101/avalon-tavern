@@ -54,6 +54,7 @@ describe("a fresh saloon", () => {
   });
 
   it("accepts every documented scene op and nothing else", () => {
+    expect(sceneOpSchema.safeParse({ op: "sip", effects: { kinds: ["glow"], grade: 5 } }).success).toBe(false);
     for (const op of [{ op: "sip" }, { op: "put" }, { op: "pour", pour: 0 }, { op: "pour", pour: 5 }]) {
       expect(sceneOpSchema.safeParse(op).success, JSON.stringify(op)).toBe(true);
     }
@@ -164,7 +165,8 @@ describe("pouring", () => {
       });
       const drink = brew(mix);
       expect(saloon.act(A, seatPoint(0, 6), { op: "sip" }, t, SEATED), label)
-        .toEqual({ k: "sip", playerId: A, left: SIPS - 1, kick: drink.kick, color: drink.color, mix });
+        .toEqual({ k: "sip", playerId: A, left: SIPS - 1, kick: drink.kick, color: drink.color, mix,
+          effects: { kinds: [drink.kick], grade: drink.grade } });
     }
   });
 
@@ -243,6 +245,40 @@ describe("pouring", () => {
 });
 
 describe("sipping and putting down", () => {
+  it("stacks tasted effects, keeps the highest grade and removes them when the player leaves", () => {
+    const saloon = new RoomSaloon();
+    let t = T0;
+    const act = (op: SceneOp) => saloon.act(A, MIX, op, t += SIP_COOLDOWN_MS, FREE);
+    const pourGlass = (mix: number[]) => mix.forEach(pour => act({ op: "pour", pour }));
+    pourGlass([5, 5, 5]);
+    expect(saloon.effects(A)).toBeUndefined();
+    const first = act({ op: "sip" });
+    if (first.k !== "sip") throw Error("Expected a sip");
+    expect(first.effects).toEqual({ kinds: ["flame"], grade: 2 });
+    first.effects.kinds.push("glow");
+    saloon.effects(A)!.grade = 5;
+    saloon.view().effects![A].kinds.length = 0;
+    expect(act({ op: "sip" })).toMatchObject({ effects: { kinds: ["flame"], grade: 2 } });
+    act({ op: "put" });
+    pourGlass([8, 9, 12]); // A second, higher-quality flame.
+    expect(act({ op: "sip" })).toMatchObject({ effects: { kinds: ["flame"], grade: 5 } });
+    for (const bottle of [2, 4]) {
+      act({ op: "put" });
+      pourGlass([bottle, bottle, bottle]);
+      act({ op: "sip" });
+    }
+    t += 24 * 60 * 60 * 1000;
+    const effects = { kinds: ["flame", "glow", "sober"], grade: 5 };
+    expect(act({ op: "sip" })).toMatchObject({ effects });
+    saloon.clearCups();
+    const { revision } = saloon.view();
+    expect(saloon.view().effects).toEqual({ [A]: effects });
+    expect(saloon.effects(B)).toBeUndefined();
+    saloon.drop(A);
+    expect(saloon.view()).toEqual(emptyScene(revision + 1));
+    expect(saloon.effects(A)).toBeUndefined();
+  });
+
   it("keeps a half-made glass on the counter until the third measure", () => {
     const saloon = new RoomSaloon();
     saloon.act(A, MIX, { op: "pour", pour: 0 }, T0, FREE);
@@ -278,7 +314,9 @@ describe("sipping and putting down", () => {
     const { next } = handed(saloon, A, 3, T0, "lobby");
     const seat = seatPoint(0, 6);
     const reply = saloon.act(A, seat, { op: "sip" }, next + 10_000, SEATED);
-    expect(reply).toEqual({ k: "sip", playerId: A, left: SIPS - 1, kick: brew([3, 3, 3]).kick, color: brew([3, 3, 3]).color, mix: [3, 3, 3] });
+    const drink = brew([3, 3, 3]);
+    expect(reply).toEqual({ k: "sip", playerId: A, left: SIPS - 1, kick: drink.kick, color: drink.color, mix: [3, 3, 3],
+      effects: { kinds: [drink.kick], grade: drink.grade } });
     expect(saloon.cup(A)).toEqual({ mix: [3, 3, 3], left: SIPS - 1, seal:seal([3, 3, 3]) });
   });
 
@@ -357,7 +395,8 @@ describe("sipping and putting down", () => {
     const drink = brew([0, 1, 5]);
     (["reveal", "vote", "mission", "missionResult"] as const).forEach((phase, i) => {
       const reply = saloon.act(A, seatPoint(2, 6), { op: "sip" }, t, phase);
-      expect(reply, phase).toEqual({ k: "sip", playerId: A, left: SIPS - 1 - i, kick: drink.kick, color: drink.color, mix: [0, 1, 5] });
+      expect(reply, phase).toEqual({ k: "sip", playerId: A, left: SIPS - 1 - i, kick: drink.kick, color: drink.color, mix: [0, 1, 5],
+        effects: { kinds: [drink.kick], grade: drink.grade } });
       t += SIP_COOLDOWN_MS;
     });
     expect(saloon.cup(A)).toBeNull();
@@ -373,7 +412,8 @@ describe("sipping and putting down", () => {
     const drink = brew([1, 1, 2]);
     let last: SceneEcho | undefined;
     for (let left = SIPS - 1; left >= 0; left--) { last = saloon.act(A, MIX, { op: "sip" }, t, FREE); t += SIP_COOLDOWN_MS; }
-    expect(last).toEqual({ k: "sip", playerId: A, left: 0, kick: drink.kick, color: drink.color, mix: [1, 1, 2] });
+    expect(last).toEqual({ k: "sip", playerId: A, left: 0, kick: drink.kick, color: drink.color, mix: [1, 1, 2],
+      effects: { kinds: [drink.kick], grade: drink.grade } });
     expect(saloon.cup(A)).toBeNull();
     // Nothing of the old mix carries over.
     saloon.act(A, MIX, { op: "pour", pour: 4 }, t, FREE);

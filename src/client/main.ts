@@ -40,7 +40,7 @@ import { serverClock } from "./serverClock";
 import { PROTOCOL_VERSION, type ClockReply, type GameAck } from "../shared/protocol";
 import { patchHtml, RenderEvents } from "./domRenderer";
 import { decodeWalk, encodeWalk, type WalkPacket } from "../shared/walkPlan";
-import { restoreView, type TableFrame } from "../shared/tableFrame";
+import { restoreView, type TableFrame, type TeamDraft } from "../shared/tableFrame";
 import { NetworkStateStore } from "./state/networkState";
 import { ServerStateStore, type ClientIdentity } from "./state/serverState";
 import { selectGameViewContext } from "./state/selectors";
@@ -185,7 +185,7 @@ function syncWorld() {
     try {
       if (foyer) world.bindFoyer(host);
       else if (state && me) world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState,
-        selected: [...uiState.pendingTeam], questIndex: state.phase === "team" && state.leaderId === me ? uiState.pendingQuestIndex : undefined });
+        selected: [...uiState.pendingTeam], questIndex: state.phase === "team" ? uiState.pendingQuestIndex : undefined });
     }
     catch(err){ console.warn("3D view unavailable",err); flatView(); }
   } else if(!loadingWorld && (stage || foyer)) {
@@ -386,6 +386,14 @@ socket.on("room:frame", (frame: TableFrame) => {
   receiveState(view.room, view.personal);
 });
 
+socket.on("team:draft", (draft: TeamDraft) => {
+  const state = serverState.publicState;
+  if (!serverState.identity || state?.phase !== "team" || state.recovery || state.phaseId !== draft.phaseId) return;
+  uiState.pendingQuestIndex = draft.questIndex;
+  uiState.pendingTeam = new Set(draft.seats.map(seat => state.players[seat].id));
+  render();
+});
+
 // The previous server sends the public and personal views separately.
 socket.on("room:state", (state: PublicRoomState) => receiveState(state));
 function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
@@ -417,7 +425,7 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
   if (state.phase === "team" && (previousState?.phase === "vote" || previousState?.phase === "mission")
     && previousState.leaderId === state.leaderId && previousState.questIndex === state.questIndex
     && previousState.rejectCount === state.rejectCount && !state.proposal.length) {
-    if (state.leaderId === serverState.identity.playerId) uiState.pendingTeam = new Set(previousState.proposal);
+    uiState.pendingTeam = new Set(previousState.proposal);
     showToast("队长已撤销车队，重新组队。");
   }
   if (state.phase === "lobby") {
@@ -1246,9 +1254,10 @@ function bindGameActions(myId: string): void {
     app!.querySelectorAll("[data-quest-index]").forEach((btn) => {
       listen(btn, "click", () => {
         const nextQuestIndex = Number((btn as HTMLElement).dataset.questIndex);
-        if (!Number.isInteger(nextQuestIndex)) return;
+        if (!Number.isInteger(nextQuestIndex) || nextQuestIndex === uiState.pendingQuestIndex || networkState.pendingActions.has("team:propose")) return;
         uiState.pendingQuestIndex = nextQuestIndex;
         uiState.pendingTeam = new Set([...uiState.pendingTeam].slice(0, getTeamSizeForDisplay(nextQuestIndex)));
+        shareTeamDraft();
         render();
       });
     });
@@ -1297,7 +1306,23 @@ function toggleTeamPlayer(playerId?: string): void {
   }
   if (uiState.pendingTeam.has(playerId)) uiState.pendingTeam.delete(playerId);
   else if (uiState.pendingTeam.size < getTeamSizeForDisplay(uiState.pendingQuestIndex)) uiState.pendingTeam.add(playerId);
+  else return;
+  shareTeamDraft();
   render();
+}
+
+function shareTeamDraft(): void {
+  const state = serverState.publicState;
+  if (!socket.connected || !networkState.sessionReady || state?.phase !== "team" ||
+      state.leaderId !== serverState.identity?.playerId || !serverState.privateState?.canPropose) return;
+  const draft: TeamDraft = {
+    phaseId: state.phaseId,
+    questIndex: uiState.pendingQuestIndex,
+    seats: [...uiState.pendingTeam].map(id => state.players.findIndex(player => player.id === id)),
+  };
+  socket.emit("team:draft", draft, (ack: Ack) => {
+    if (!ack.ok && serverState.publicState?.phaseId === draft.phaseId) requestStateSync();
+  });
 }
 
 function showOwnRoleDetail(): void {
@@ -1643,9 +1668,7 @@ function clearSession(): void {
 
 function reconcilePendingTeam(state: PublicRoomState): void {
   const draftKey = `${state.roomCode}:${state.phaseId}:${state.phase}:${state.questIndex}:${state.leaderId ?? ""}`;
-  const isMyTeamDraft = state.phase === "team" && state.leaderId === serverState.identity?.playerId;
-
-  if (!isMyTeamDraft || draftKey !== uiState.pendingTeamDraftKey) {
+  if (state.phase !== "team" || state.recovery || draftKey !== uiState.pendingTeamDraftKey) {
     uiState.pendingTeam = new Set(state.proposal);
     uiState.pendingQuestIndex = state.questIndex;
     uiState.pendingTeamDraftKey = draftKey;

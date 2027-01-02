@@ -3,12 +3,14 @@ import { type PlayerPublic, type PrivatePlayerState, type PublicRoomState } from
 import { hasAnimalPack, visibleOutfit } from "../animals";
 import { HeadMotion } from "./headMotion";
 import { Actor as AnimalActor, OutfitLibrary } from "./animalActor";
+import { FIRE_MS, SHOT_MS, ShotTrail, shotCast, shotCamera, type Shot } from "./shot";
 import { glove, muzzle } from "./handProps";
 import { headAllowed, isAnimal, type HeadEvent, type HeadPose, type Avatar, type TableGesture } from "../../shared/tavern";
 import { DEFAULT_FIXTURES, FIXTURES, nearestFixture, canReachFixture, type Fixture } from "../../shared/fixtures";
 import { BAR, ROOM, SPOTS, TABLE, mustSit, near, seatSpot, settle, toWorld } from "../../shared/floorPlan";
-import { WALK_SPEED, HOP_MS, JUMP_HEIGHT, underfoot } from "../../shared/parkour";
-import { blend, briskMs, strideFactor, MEASURES, POURS, SIPS } from "../../shared/drinks";
+import { FLIGHT_HEIGHT, WALK_SPEED, HOP_MS, JUMP_HEIGHT, underfoot } from "../../shared/parkour";
+import { DrinkAura } from "./drinkAura";
+import { blend, type DrinkEffects, MEASURES, POURS, SIPS } from "../../shared/drinks";
 import { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS, type CupState, type SceneEcho, type SceneOp } from "../../shared/saloon";
 import type { Flame } from "../../shared/night";
 import type { TavernAction, TavernSound } from "../tavernSound";
@@ -66,6 +68,7 @@ export interface BindInput {
 
 type Guest = {
   actor: Actor | AnimalActor;
+  aura?: DrinkAura;
   remote?: { pose: HeadPose; at: number };
   avatar: Avatar;
   shadow: T.Mesh;
@@ -158,12 +161,14 @@ export class World {
   private glasses = new Map<string, Glass>();
   private fx: { mesh: T.Mesh; until: number; from: T.Vector3; to: T.Vector3; start: number }[] = [];
   private flashes: { light: T.PointLight; until: number; power: number }[] = [];
-  private shot?: { start: number; kind: "hit" | "miss"; targetId?: string };
-  private shotShooter?: string;
+  private shot?: Shot;
+  private trail = new ShotTrail();
+  private shotLabel?: HTMLElement;
   private shownResult = "";
   private crosshair?: HTMLElement;
   private prompt?: HTMLElement;
   private tray=new GlassTray(this.scene);
+  private effects: Partial<Record<string, DrinkEffects>> = {};
   private cups: Partial<Record<string, CupState>> = {};
   private sceneSnapshot?: PublicRoomState["scene"];
   private byBar = false;
@@ -208,7 +213,7 @@ export class World {
     else void this.animals.get("revolver").then(model => {
       if (!this.disposed) this.gun.add(model);
     },()=>{ if (!this.disposed) this.gun.add(this.makeGun()); });
-    this.scene.add(this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
+    this.scene.add(this.trail.root, this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
     this.gun.visible = false;
     this.view = new View();
     this.view.canLook=()=>this.atChair() && !this.ledger?.open && !document.querySelector("dialog[open],.modal-overlay,.game-result-overlay");
@@ -227,7 +232,7 @@ export class World {
 
   private makeGun() {
     const group = new T.Group();
-    const steel = new T.MeshStandardMaterial({ color: 0x3a3d46, roughness: .3, metalness: .8 });
+    const steel = new T.MeshStandardMaterial({ color: 0x78879a, emissive: 0x151b26, roughness: .29, metalness: .66 });
     const grip = new T.MeshStandardMaterial({ color: 0x5a321c, roughness: .7 });
     const brass = new T.MeshStandardMaterial({ color: 0xc8953f, roughness: .35, metalness: .7 });
     const box = new T.BoxGeometry(1, 1, 1), cyl = new T.CylinderGeometry(1, 1, 1, 14);
@@ -240,6 +245,8 @@ export class World {
     add(box, grip, 0, -.07, -.13, .06, .2, .09, -.35);              // grip
     add(box, brass, 0, -.012, -.045, .025, .028, .03);              // trigger guard
     add(box, brass, 0, .085, -.02, .03, .035, .05);                  // hammer
+    add(cyl, brass, 0, .035, .417, .029, .036, .029, pi / 2);
+    add(box, brass, 0, .06, .248, .026, .014, .31);
     add(cyl, steel, 0, .09, .24, .012, .02, .012);                   // front sight
     return group;
   }
@@ -314,13 +321,14 @@ export class World {
       return;
     }
     if (echo.k === "sip") {
+      this.effects[echo.playerId] = echo.effects;
       const seal=this.cups[echo.playerId]?.seal;
       if (!echo.left) delete this.cups[echo.playerId];
       else this.cups[echo.playerId] = {mix:echo.mix,left:echo.left,seal};
       const glass = this.glassOf(echo.playerId);
       glass.sippedAt = now;
       if (echo.playerId===this.me) {
-        this.motionRef.boost(strideFactor(seal?.grade??1),briskMs);
+        this.motionRef.setEffects(echo.effects);
         this.sound.play("clink",{gain:.6});
       }
       this.spawnKick(echo.playerId, echo.color, echo.kick, now);
@@ -399,6 +407,7 @@ export class World {
       this.sceneSnapshot = data.state.scene;
       this.fixtures = new Set(data.state.scene?.fixtures ?? DEFAULT_FIXTURES);
       this.cups = { ...data.state.scene?.cups };
+      this.effects = { ...data.state.scene?.effects };
       this.tray.sync(data.state.scene?.placed);
     }
     if (!element || !element.offsetWidth) {
@@ -454,10 +463,11 @@ export class World {
     this.putButton = tools.querySelector<HTMLButtonElement>("[data-put]") ?? undefined;
     if (this.putButton) this.putButton.onclick = () => this.putGlass();
     if (this.motionRef.world !== this.view) this.motionRef.world = this.view;
+    this.motionRef.setEffects(this.effects[myId]);
     this.motionRef.onSelf = () => this.followSelf();
     room.dataset.world = "3d";
     const phase = data.state?.phase ?? "";
-    if (phase === "result" && this.previousPhase !== "assassin" && data.state) this.shownResult = data.state.phaseId;
+    if (phase === "result" && (!this.previousPhase || data.state?.recovery) && data.state) this.shownResult = data.state.phaseId;
     if (phase !== this.previousPhase) {
       // A new observer or a player reconnecting mid-hand joins the current table.
       // No private submission ever changes the order in which the host visits seats.
@@ -483,7 +493,7 @@ export class World {
       this.closeCard();
       this.ledger?.close();
       this.placing=false;this.errand=undefined;
-      if (phase !== "result") this.shot = undefined;
+      if (phase !== "result") this.clearShot();
       if (phase === "lobby" || phase === "reveal" || phase === "result" || (data.state && mustSit(data.state.phase))) {
         if (!(phase==="result" && this.view.mode==="aim")) {
           this.view.setMode("seat");
@@ -559,6 +569,7 @@ export class World {
 
   private removeGuest(id: string, guest: Guest) {
     this.scene.remove(guest.actor.root, guest.shadow, guest.die.root, guest.card.root);
+    guest.aura?.dispose();
     guest.actor.dispose();
     guest.card.detachBack();
     const glass = this.glasses.get(id), flame = this.flames.get(id);
@@ -580,8 +591,10 @@ export class World {
     if (holder && holder !== this.holder) {
       this.drawnAt = performance.now();
       this.sound.play("cock");
+      if (holder !== me) this.view.raise(true);
     }
     this.holder = holder;
+    this.stage?.toggleAttribute("data-watch-gun", !!holder && holder !== me);
     this.buildFlames(state, priv);
     this.updateNightManners();
 
@@ -639,49 +652,69 @@ export class World {
 
   /** How long the shot cinematic still needs before a result card should cover the table. */
   resultHoldMs(): number {
-    return this.shot ? Math.max(0, 5600 - (performance.now() - this.shot.start)) : 0;
+    return this.shot ? Math.max(0, SHOT_MS - (performance.now() - this.shot.start)) : 0;
   }
 
   private playShot(state: PublicRoomState) {
-    const details = state.winnerDetails;
-    if (!details?.targetPlayerId || !state.tableRules) return;
-    if (!["assassinHit", "assassinMiss", "missionFailure", "vetoLoss"].includes(details.kind)) return;
-    const now = performance.now();
-    const kind = details.kind === "assassinMiss" ? "miss" : "hit";
-    this.shot = { start: now, kind, targetId: details.targetPlayerId };
-    this.sound.play("shot");
-    if (this.view.mode!=="aim") this.view.raise(true);
-    // Muzzle flash near the shooter's chair.
-    const shooterId = details.shooterId ?? state.gun?.holder ?? state.revealedRoles.find(role => role.role === "assassin")?.playerId ?? this.me;
-    this.shotShooter = shooterId;
-    const shooter = this.guests.get(shooterId);
-    const origin = shooter ? new T.Vector3(shooter.x * .62, TABLE.top + .78, shooter.z * .62) : new T.Vector3(0, 1.6, 0);
-    const light = new T.PointLight(0xffd28a, 60, 28, 1.6);
-    light.position.copy(origin); this.scene.add(light);
-    this.flashes.push({ light, until: now + 240, power: 60 });
-    for (let i = 0; i < 8; i++) this.addFx(new T.SphereGeometry(.05, 6, 5), 0xffe0a0, origin, origin.clone().add(new T.Vector3((Math.random() - .5) * .5, (Math.random() - .5) * .3, (Math.random() - .5) * .5)), now, 160 + i * 20, { opacity: .8, basic: true });
-
+    const cast = shotCast(state);
+    if (!cast || !state.tableRules || !this.guests.has(cast.shooter) || !this.guests.has(cast.victim)) return;
+    const start = performance.now();
+    this.shot = { start, ...cast };
+    if (!Number.isFinite(this.drawnAt)) this.drawnAt = start;
+    this.view.setMode("seat");
+    this.view.raise(true);
   }
 
-  /** Called every frame to key the cinematic's pieces. */
+  private clearShot() {
+    this.shot = undefined;
+    this.trail.root.visible = false;
+    this.shotLabel?.remove();
+    this.shotLabel = undefined;
+    this.stage?.removeAttribute("data-shot");
+  }
+
+  private holderWatching() {
+    return !!this.holder && this.holder !== this.me && this.view.mode === "overview";
+  }
+
   private tickShot(now: number) {
     const shot = this.shot;
-    if (!shot) return;
+    const shooterId = shot?.shooter ?? this.holder;
+    const shooter = shooterId && this.guests.get(shooterId);
+    if (!shooter || !this.stage) return;
+    const camera = this.view.camera;
+    if (!shot) {
+      if (this.holderWatching()) {
+        shotCamera(camera, shooter, undefined, 0, this.width, this.height);
+      }
+      return;
+    }
     const age = now - shot.start;
-    if (this.view.mode==="aim" && age>480) {
-      this.view.setMode("seat");
-      this.view.reset();
-      this.view.raise(true);
+    const victim = this.guests.get(shot.victim);
+    if (!victim) return;
+    const close = this.reduced ? 0 : T.MathUtils.smoothstep(age - shot.impact, 260, 1370);
+    shotCamera(camera, shooter, victim, close, this.width, this.height);
+    if (age >= shot.impact) {
+      victim.actor.manner("slump");
+      if (!shot.struck) {
+        shot.struck = true;
+        this.play(shot.victim, "land");
+      }
     }
-    const shooterId = this.shotShooter ?? this.me;
-    const targetId = shot.kind === "miss" ? shooterId : shot.targetId;
-    const target = targetId ? this.guests.get(targetId) : undefined;
-    if (target) {
-      if (shot.kind === "hit") {
-        target.actor.manner("slump");
-      } else if (shot.kind === "miss" && targetId === shooterId) target.actor.manner("slump");
+    const stage = shot.struck ? "hit" : age >= FIRE_MS ? "trail" : "aim";
+    if (!this.shotLabel || this.shotLabel.parentElement !== this.stage) {
+      this.shotLabel = document.createElement("span");
+      this.shotLabel.className = "shot-caption";
+      this.shotLabel.setAttribute("role", "status");
+      this.stage.append(this.shotLabel);
     }
-    if (age > 5200 && this.crosshair) this.crosshair.classList.add("after");
+    if (this.stage.dataset.shot !== stage || !this.shotLabel.textContent) {
+      this.stage.dataset.shot = stage;
+      const name = (id: string) => this.state?.players.find(p => p.id === id)?.name ?? "";
+      this.shotLabel.textContent = !shot.struck ? name(shot.shooter) + " · 持枪"
+        : shot.backfire ? "炸膛 · " + name(shot.shooter) + " 倒下"
+        : name(shot.shooter) + "  →  " + name(shot.victim) + " · 命中";
+    }
   }
 
   private walkTo(x: number, z: number) {
@@ -1263,7 +1296,7 @@ export class World {
 
     // Where the local player is allowed to stand decides what the camera is doing.
     if (mustSit(this.state?.phase ?? "lobby") && this.view.mode === "follow") this.view.setMode("seat");
-    const localSeat = !this.view.dealing && (this.view.mode === "seat" || this.view.mode === "aim" || this.view.mode === "mix" ||
+    const localSeat = !this.shot && !this.holderWatching() && !this.view.dealing && (this.view.mode === "seat" || this.view.mode === "aim" || this.view.mode === "mix" ||
       (this.view.mode === "overview" && this.view.elevation < .36));
     const myIndex = this.guestIndex(this.me);
     this.chairs.forEach((chair, i) => { chair.visible = i !== myIndex || !localSeat; });
@@ -1294,11 +1327,20 @@ export class World {
       if (guest.airborne !== undefined && u >= 1) { if (now - guest.airborne < HOP_MS + 300) this.play(id, "land"); guest.airborne = undefined; }
       if (pose?.jumpAt !== undefined && u < 1 && guest.airborne !== pose.jumpAt) guest.airborne = pose.jumpAt;
       const ground = roaming ? underfoot(guest.x, guest.z) : 0;
-      const hopY = roaming ? (id === this.me ? guest.y : ground + JUMP_HEIGHT * jump) : 0;
-      guest.lift = lerp(guest.lift, hopY, 1 - Math.exp(-dt * 30));
+      const flying = roaming && !!pose?.flying;
+      const hover = flying && !this.reduced ? .088 * Math.sin(now * .0036 + guest.angle) : 0;
+      const remoteHeight = flying ? FLIGHT_HEIGHT : ground + JUMP_HEIGHT * jump;
+      const hopY = roaming ? (id === this.me ? guest.y : remoteHeight) + hover : 0;
+      const ease = id !== this.me && (flying || guest.lift > ground + JUMP_HEIGHT) ? 7 : 30;
+      guest.lift = roaming ? lerp(guest.lift, hopY, 1 - Math.exp(-dt * ease)) : 0;
       const root = guest.actor.root;
       root.position.set(guest.x, guest.lift, guest.z);
       root.visible = this.view.mode !== "mix" && !(id === this.me && (localSeat || this.view.lookout || (this.view.drafting && this.view.mode === "overview" && !roaming && !this.view.roomView)));
+      if ((this.shot || this.holderWatching()) && id !== (this.shot?.shooter ?? this.holder) && id !== this.shot?.victim) {
+        // Keep near-side heads from blocking the reverse angle.
+        const depth = -point.set(guest.x, 2, guest.z).applyMatrix4(camera.matrixWorldInverse).z;
+        if (depth < 3.7) root.visible = false;
+      }
       // The flat view's marker uses floor coordinates. Its label must follow the 3D feet here.
       if (pose?.pawn && id !== this.me) {
         point.set(guest.x, guest.lift, guest.z).project(camera);
@@ -1311,7 +1353,7 @@ export class World {
       }
       guest.shadow.visible = roaming && root.visible;
       guest.shadow.position.set(guest.x, ground + .02, guest.z);
-      guest.shadow.scale.setScalar(.95 - jump * .25);
+      guest.shadow.scale.setScalar(.95 - jump * .25 - (flying ? .38 : 0));
       const seatEl = this.seats[this.guestIndex(id)];
       const selected = seatEl?.firstElementChild?.classList.contains("selected");
       const since = now - (this.glasses.get(id)?.sippedAt ?? -Infinity);
@@ -1320,11 +1362,26 @@ export class World {
       this.drawCard(id, guest, now);
       if (!this.social() || roaming || (guest.remote && now-guest.remote.at > 2500)) guest.remote = undefined;
       const head = id === this.me ? this.view.head : guest.remote?.pose;
-      guest.actor.aiming = id === (this.shot ? this.shotShooter : this.holder)
-        ? T.MathUtils.smoothstep(now-this.drawnAt,0,420) * (1-T.MathUtils.smoothstep(now-(this.shot?.start ?? Infinity),420,980)) : 0;
+      guest.actor.aiming = id === (this.shot?.shooter ?? this.holder)
+        ? T.MathUtils.smoothstep(now-this.drawnAt,0,420) * (1-T.MathUtils.smoothstep(now-(this.shot?.start ?? Infinity),FIRE_MS + 280,FIRE_MS + 870)) : 0;
       if (guest.actor instanceof AnimalActor) guest.actor.gripping=this.state?.night?.step==="peek" && guest.examinedAt!==undefined ? .47 : 0;
-      guest.actor.animate(now, dt, this.guestIndex(id), !roaming, guest.yaw, roaming ? guest.speed : 0, roaming ? jump : 0, Number(selected || seatEl?.matches(":hover")), head, id === this.me);
-      if (roaming && guest.speed > .12) {
+      guest.actor.animate(now, dt, this.guestIndex(id), !roaming, guest.yaw, roaming && !flying ? guest.speed : 0, flying ? .39 + hover * .7 : roaming ? jump : 0, Number(selected || seatEl?.matches(":hover")), head, id === this.me);
+      // Recoil first, then fold sideways over the chair on the impact beat.
+      const fall = this.shot?.victim === id ? now - this.shot.start - this.shot.impact : -1;
+      const slump = T.MathUtils.smoothstep(fall, 95, 760);
+      root.rotation.order = "YXZ";
+      root.rotation.z = -.32 * slump;
+      root.rotation.x = -.14 * Math.sin(pi * clamp(fall / 320, 0, 1));
+      root.position.y -= .035 * slump;
+      const kinds = this.effects[id]?.kinds;
+      if (roaming && root.visible && kinds?.length && !this.reduced) {
+        if (!guest.aura) {
+          guest.aura = new DrinkAura();
+          this.scene.add(guest.aura.root);
+        }
+        guest.aura.update(now, dt, root.position, root.rotation.y, guest.speed, flying, kinds);
+      } else if (guest.aura) guest.aura.root.visible = false;
+      if (roaming && !flying && guest.speed > .12) {
         guest.step += dt * guest.speed;
         if (guest.step >= .215) { this.play(id, "step"); guest.step %= .215; }
       }
@@ -1355,6 +1412,10 @@ export class World {
 
     const aimed = this.view.mode === "aim" ? this.aimTarget() : null;
     this.tickAim(now, camera, rect, aimed);
+    if (this.shot) {
+      const victim = this.guests.get(this.shot.victim);
+      if (victim) this.trail.update(this.shot, now - this.shot.start, victim, camera, this.reduced);
+    }
     this.tickPrompt(aimed);
     this.tickFx(now, dt);
 
@@ -1365,7 +1426,7 @@ export class World {
       this.center.style.left = cx + "px";
       this.center.style.top = cy + "px";
       // Leave the candle visible in the lobby. Centre the actual game prompts over the felt.
-      const offset = this.state?.phase === "lobby" || this.view.drafting || this.view.mode !== "overview" || this.view.roomView;
+      const offset = this.state?.phase === "lobby" || this.state?.phase === "team" || this.view.mode !== "overview" || this.view.roomView;
       this.center.classList.toggle("inn-offset", offset);
     }
     this.seats.forEach((seat, i) => {
@@ -1380,7 +1441,7 @@ export class World {
       // reachable, even on a phone where the projected point can fall outside the stage box.
       const wide = this.view.mode === "overview";
       const edge = Math.min(rect.height * .085, 52), top = Math.min(rect.height * .076, 54);
-      const hide = !!this.view.dealing || this.view.roomView || (id === this.me && localSeat) || Math.abs(projected.z) > 1 ||
+      const hide = !!this.shot || (this.holderWatching() && id !== this.holder) || !!this.view.dealing || this.view.roomView || (id === this.me && localSeat) || Math.abs(projected.z) > 1 ||
         this.view.mode === "mix" || this.view.mode === "follow" ||
         (!wide && (sx < -20 || sx > rect.width + 20 || sy < 0 || sy > rect.height + 20));
       seat.hidden = hide;
@@ -1394,8 +1455,9 @@ export class World {
       const direction = guest.angle + this.view.heading;
       // The second pair of guests sits behind the near pair in a full room.
       // Lift those two labels into the clear space over their own heads.
-      const above = !wide && this.seats.length >= 9 && this.view.mode==="seat" &&
-        this.state?.phase==="lobby" && Math.cos(direction)>-.52 && Math.cos(direction)<-.09;
+      const captain = this.state?.phase === "team" && id === this.state.leaderId && id !== this.me;
+      const above = captain || (!wide && this.seats.length >= 9 && this.view.mode==="seat" &&
+        this.state?.phase==="lobby" && Math.cos(direction)>-.52 && Math.cos(direction)<-.09);
       const tagY = point.set(anchor.x,above ? 3.28 : 1.27,anchor.z).project(camera);
       const side = Math.sin(direction);
       // On a wide screen keep the far guests' names inside the rim, clear of nearby faces.
@@ -1669,23 +1731,32 @@ export class World {
   }
 
   private tickAim(now: number, camera: T.PerspectiveCamera, rect: DOMRect, target: PlayerPublic | null) {
-    const age = this.shot ? now-this.shot.start : Infinity;
+    const age = this.shot ? now - this.shot.start - FIRE_MS : Infinity;
     const firstPerson = this.view.mode === "aim";
-    const shooterId = this.shot ? this.shotShooter : this.holder;
+    const shooterId = this.shot?.shooter ?? this.holder;
     const shooter = shooterId && this.guests.get(shooterId);
     this.gun.visible = !!shooter && (!this.shot || age < 950);
     if (!shooter || !this.gun.visible) return;
-    const recoil = this.reduced ? 0 : Math.pow(clamp(1-age/370,0,1),2);
+    const recoil = this.reduced || age < 0 ? 0 : Math.pow(clamp(1-age/370,0,1),2);
     const pull = 1 - T.MathUtils.smoothstep(now-this.drawnAt,0,420);
-    this.flare.visible = age < 115;
-    this.flare.scale.setScalar(.36+recoil*.26);
+    this.flare.visible = !this.reduced && age >= 0 && age < 125;
+    this.flare.scale.setScalar(.54+recoil*.36);
     this.gunHand.visible = firstPerson;
     if (!firstPerson) {
       shooter.actor.holdGun(this.gun.position);
-      const victim = this.shot?.targetId && this.guests.get(this.shot.targetId);
-      this.gun.lookAt(victim ? new T.Vector3(victim.x,2.14,victim.z) : new T.Vector3(0,1.95,0));
+      const aim = this.shot && this.guests.get(this.shot.aim);
+      this.gun.scale.setScalar(2.12);
+      this.gun.lookAt(aim ? point.set(aim.x,2.06,aim.z) : point.set(0,2.12,0));
+      this.gun.translateZ(.26);
+      this.gun.position.y += .16;
+      this.flare.position.set(0,.035,hasAnimalPack ? .244 : .45);
+      if (this.shot && age >= 0 && !this.shot.origin) {
+        this.shot.origin = this.flare.getWorldPosition(new T.Vector3());
+        // The additive muzzle sprite needs no extra scene light. Changing the
+        // light count here would recompile every lit shader during the shot.
+        this.sound.play("shot");
+      }
       this.gun.rotateX(-.28*recoil);
-      this.gun.scale.setScalar(1.89);
       return;
     }
     const focal = this.height/(2*Math.tan(T.MathUtils.degToRad(camera.fov)*.5));
@@ -1722,9 +1793,8 @@ export class World {
       if (now >= f.until) { f.light.removeFromParent(); this.flashes.splice(i, 1); continue; }
       f.light.intensity = f.power * clamp((f.until - now) / 400, 0, 1);
     }
-    if (this.shot && now - this.shot.start > 5600) {
-      this.shot = undefined;
-      this.stage?.removeAttribute("data-shot");
+    if (this.shot && now - this.shot.start >= SHOT_MS) {
+      this.clearShot();
       this.updateNightManners();
     }
     this.disc.scale.setScalar(1 + .14 * Math.sin(now * .01));
@@ -1746,6 +1816,7 @@ export class World {
     this.ballots.dispose();
     this.back.dispose();
     this.scene.environment?.dispose();
+    for (const guest of this.guests.values()) guest.aura?.dispose();
     this.animals.dispose();
     disposeAssets(this.scene, this.shade, ...outfits);
     this.scene.traverse(node => { if (node instanceof T.Light && node.shadow) node.shadow.dispose(); });

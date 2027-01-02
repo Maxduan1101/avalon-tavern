@@ -69,8 +69,8 @@ const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(h
 export const caskAt = (x: number, z: number) =>
   CASKS.findIndex(cask => Math.hypot(x - cask.x, z - cask.z) <= cask.r);
 
-/** One push out of walls, boxes and discs. */
-function push(x: number, z: number, climbing: boolean): { x: number; z: number } {
+/** The walls and back bar remain solid even above the tables. */
+export function airspace(x: number, z: number): { x: number; z: number } {
   x = clamp(x, ROOM.west + GIRTH, ROOM.east - GIRTH);
   z = clamp(z, ROOM.north + GIRTH, ROOM.south - GIRTH);
   for (const box of BOXES) {
@@ -85,6 +85,11 @@ function push(x: number, z: number, climbing: boolean): { x: number; z: number }
     ].filter(exit => exit.open).sort((a, b) => a.cost - b.cost);
     ({ x, z } = exits[0]);
   }
+  return { x, z };
+}
+
+function push(x: number, z: number, climbing: boolean): { x: number; z: number } {
+  ({ x, z } = airspace(x, z));
   for (const disc of climbing ? DISCS : furniture) {
     const r = disc.r + GIRTH, dx = x - disc.x, dz = z - disc.z, d = Math.hypot(dx, dz);
     if (d >= r) continue;

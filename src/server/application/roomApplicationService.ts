@@ -105,7 +105,7 @@ export class RoomApplicationService {
     this.markAndSimulate(code, transaction);
   }
 
-  /** Drinks and ambience never touch saved state, so nothing is marked for persistence. */
+  /** A sip returns the cumulative effects so the scene handler can save changes before broadcast. */
   saloonAct(code: string, playerId: string, pos: { x: number; z: number } | undefined, op: SceneOp): SceneEcho {
     return this.rooms.saloonAct(code, playerId, pos, op);
   }

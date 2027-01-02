@@ -35,6 +35,7 @@ import { privatePlayerState, publicRoomState } from "./roomViews";
 import { assassinationOpen, canWithdrawProposal, evaluateMission, evaluateProposalVote, forcedProposalHistory, type ProposalVoteDecision } from "./domain/roomRules";
 import type { JoinResult, RemovedPlayer, SessionSyncResult } from "./domain/roomContracts";
 import { buildSpeechOrder, findNextLeaderIndex, nextOpenQuestIndex, resolveQuestIndex } from "./domain/roomFlow";
+import type { TeamDraft } from "../shared/tableFrame";
 
 export type { JoinResult, RemovedPlayer, SessionSyncResult } from "./domain/roomContracts";
 const PRIVATE_LOBBY_OFFLINE_MS=5*60_000;
@@ -133,7 +134,7 @@ export class RoomManager {
 
   roomCodeOf(playerId: string): string | null { return this.playerToRoom.get(playerId) ?? null; }
 
-  /** Fixtures and drinks belong to the live room, independent of the match save. */
+  /** Fixtures and glasses are transient. Drink effects last for the player's stay. */
   saloonAct(code: string, playerId: string, pos: { x: number; z: number } | undefined, op: SceneOp): SceneEcho {
     const room = this.requireRoom(code);
     const seat = room.players.findIndex(player => player.id === playerId && player.connected);
@@ -418,6 +419,7 @@ export class RoomManager {
 
     if (room.phase !== "lobby") {
       player.connected = false;
+      room.saloon?.drop(playerId);
       this.trackIdleRoom(room);
       // Leaving for good is not a dropped connection: the night stops waiting for this seat.
       if (room.night) this.nightEngine.leave(room, playerId);
@@ -620,8 +622,7 @@ export class RoomManager {
     room.kin = undefined;
   }
 
-  proposeTeam(code: string, playerId: string, token: string, team: string[], questIndex?: number): void {
-    const room = this.requireAuthedRoom(code, playerId, token);
+  private validateTeam(room: RoomInternal, playerId: string, team: string[], questIndex: number | undefined, partial: boolean) {
     if (room.phase !== "team") throw new Error("当前不是组队阶段。");
     if (room.players[room.leaderIndex]?.id !== playerId) throw new Error("只有当前领队可以提交队伍。");
     const selectedQuestIndex = resolveQuestIndex({
@@ -633,12 +634,29 @@ export class RoomManager {
     if(room.tableRules && !room.tableRules.anyQuest && selectedQuestIndex!==nextOpenQuestIndex(room.history,room.questIndex)) throw new Error("经典规则须顺序执行任务。");
     const expectedSize = room.tableRules?.sizes[selectedQuestIndex] ?? getTeamSize(room.players.length, selectedQuestIndex);
     const unique = [...new Set(team)];
-    if (unique.length !== team.length || unique.length !== expectedSize) throw new Error(`本轮需要选择 ${expectedSize} 名队员。`);
+    if (unique.length !== team.length || (partial ? unique.length > expectedSize : unique.length !== expectedSize)) throw new Error(`本轮需要选择 ${expectedSize} 名队员。`);
     unique.forEach((id) => {
       const candidate = this.requirePlayer(room, id);
       if (!room.tableRules && !candidate.connected) throw new Error("不能选择已断线玩家。");
     });
+    return { selectedQuestIndex, unique };
+  }
 
+  // The adapter authenticates the live socket. Only the real proposal advances play.
+  previewTeam(room: RoomInternal, playerId: string, draft: TeamDraft): void {
+    if (room.phaseId !== draft.phaseId) throw new Error("组队轮次已更新。");
+    const team = draft.seats.map(seat => {
+      const player = room.players[seat];
+      if (!player) throw new Error("座位无效。");
+      return player.id;
+    });
+    this.validateTeam(room, playerId, team, draft.questIndex, true);
+    room.teamDraft = draft;
+  }
+
+  proposeTeam(code: string, playerId: string, token: string, team: string[], questIndex?: number): void {
+    const room = this.requireAuthedRoom(code, playerId, token);
+    const { selectedQuestIndex, unique } = this.validateTeam(room, playerId, team, questIndex, false);
     room.questIndex = selectedQuestIndex;
     room.proposal = unique;
     room.votes.clear();
@@ -660,9 +678,12 @@ export class RoomManager {
 
     // A forced launch has a provisional history entry even before the first card.
     if (room.phase === "mission") room.history.pop();
+    const seats = room.proposal.map(id => room.players.findIndex(p => p.id === id))
+      .filter(i => room.tableRules || room.players[i].connected);
     room.proposal = [];
     room.votes.clear();
     this.startTeamPhase(room);
+    room.teamDraft = { phaseId: room.phaseId, questIndex: room.questIndex, seats };
   }
 
   submitVote(code: string, playerId: string, token: string, approved: boolean): void {
@@ -1019,6 +1040,7 @@ export class RoomManager {
 
   private startPhaseTimer(room: RoomInternal, kind: RoomTimerInternal["kind"], label: string, durationMs: number, speakerId?: string, remainingMs = durationMs): void {
     this.clearTimer(room);
+    room.teamDraft = undefined;
     room.phaseId = `phase_${randomBytes(16).toString("hex")}`;
     if(room.tableRules && kind!=="assassin" && ["team","vote","mission"].includes(kind)){
       if(!room.tableRules.seconds)return;
@@ -1196,6 +1218,9 @@ export class RoomManager {
     if(room.tableRules){
       if (room.phase === "result") this.maybeRoundOver(room);
       return;
+    }
+    if (room.phase === "team" && room.teamDraft) {
+      room.teamDraft.seats = room.teamDraft.seats.filter(i => room.players[i].connected);
     }
     if (room.phase === "team" && room.players[room.leaderIndex]?.id === player.id) {
       room.proposal = [];

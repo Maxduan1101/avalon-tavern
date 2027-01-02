@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TavernMotion, stickVector, walk } from "./tavernMotion";
 import { strideFactor } from "../shared/drinks";
 import { TABLE, toUnit } from "../shared/floorPlan";
-import { HOP_MS, WALK_SPEED } from "../shared/parkour";
+import { FLIGHT_HEIGHT, HOP_MS, WALK_SPEED } from "../shared/parkour";
 import type { MovePose } from "../shared/tavern";
 import { along, encodeWalk, decodeWalk, MAX_TRAVEL_MS } from "../shared/walkPlan";
 
@@ -186,19 +186,56 @@ describe("3D movement input and packets", () => {
     expect(packets).toHaveLength(0);
   });
 
-  it("a better drink raises the walking pace temporarily without stacking", () => {
-    const { motion } = setup();
-    motion.boost(strideFactor(5),750);
-    motion.boost(strideFactor(1),3000);
+  it("keeps the quality boost after waiting and sitting, and stacks fire with flight", () => {
+    const { motion, key, packets } = setup();
+    motion.setEffects({ grade: 5, kinds: ["sparkle"] });
+    vi.advanceTimersByTime(3_600_000);
     motion.push(0,-.5);
     vi.advanceTimersByTime(560);
-    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED*strideFactor(5),2);
-    vi.advanceTimersByTime(720);
-    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED,2);
-    motion.boost(strideFactor(3),1000);
-    motion.boost(strideFactor(3),1000);
+    expect(motion.localPose!.vz).toBeCloseTo(.5 * WALK_SPEED * strideFactor(5), 2);
+    motion.sit();
+    motion.setEffects({ grade: 5, kinds: ["sparkle", "flame", "glow"] });
+    motion.stand();
+    key("Space");
+    expect(packets.at(-1)?.flying).toBe(true);
+    const sent = packets.length;
+    vi.advanceTimersByTime(60_000);
+    expect(motion.localPose!.y).toBe(FLIGHT_HEIGHT);
+    expect(packets.length).toBe(sent);
+    motion.push(0, -.5);
     vi.advanceTimersByTime(560);
-    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED*strideFactor(3),2);
+    expect(motion.localPose!.vz).toBeGreaterThan(1.5 * WALK_SPEED);
+    motion.setRules({ seated: true, free: false });
+    expect(motion.roaming).toBe(false);
+    expect(motion.pose("me")?.flying).toBe(false);
+    motion.setRules({ seated: false, free: true });
+    motion.stand();
+    motion.push(0, -.5);
+    vi.advanceTimersByTime(560);
+    expect(motion.localPose!.vz).toBeGreaterThan(1.3 * WALK_SPEED);
+  });
+
+  it("flies over the table and glides to a safe landing, then resets on room exit", () => {
+    const { motion, connect, packets } = setup();
+    motion.setEffects({ grade: 1, kinds: ["bubbles"] });
+    motion.jump();
+    vi.advanceTimersByTime(500);
+    motion.roamTo(0, 0);
+    vi.advanceTimersByTime(2000);
+    expect(motion.localPose!.x).toBeCloseTo(0);
+    const count = packets.length;
+    motion.jump();
+    expect(packets.length).toBe(count + 1);
+    expect(packets.at(-1)?.flying).toBeFalsy();
+    vi.advanceTimersByTime(1200);
+    const landed = motion.localPose!;
+    expect(landed.grounded).toBe(true);
+    expect(Math.hypot(landed.x, landed.z)).toBeGreaterThan(TABLE.seat);
+    motion.reset();
+    connect();
+    motion.jump();
+    expect(packets.at(-1)?.jump).toBe(true);
+    expect(packets.at(-1)?.flying).toBeFalsy();
   });
 
   it("honours a partial diagonal push and caps keyboard diagonals at the walking pace", () => {

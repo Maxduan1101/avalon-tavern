@@ -22,7 +22,7 @@ function room(n:number):PublicRoomState {
 const material = () => new T.Texture();
 
 describe("party miniatures",()=>{
-  it("keeps the captain's draft and chosen mission private until submission",()=>{
+  it("shows the same ordered rack and mission at every seat but only lets the captain pick",()=>{
     const state=room(7);
     const draft=["5","2","0"];
     const leader=partyLayout(state,"0",draft,3);
@@ -32,10 +32,16 @@ describe("party miniatures",()=>{
       expect(p.target.x).toBe(leader.slots[i].x);
       expect(p.target.z).toBe(leader.slots[i].z);
     }
-    const other=partyLayout(state,"1",draft,3);
-    expect(other).toEqual(partyLayout(state,"1",[]));
-    expect(other.slots).toHaveLength(2);
-    expect(other.pieces.every(p=>!p.selectable)).toBe(true);
+    for (const {id} of state.players.slice(1)) {
+      const other=partyLayout(state,id,draft,3);
+      expect(other.slots).toHaveLength(4);
+      expect(other.pieces.every(p=>!p.selectable)).toBe(true);
+      for (const [i,player] of draft.entries()) {
+        const piece=other.pieces.find(p=>p.id===player)!;
+        expect(piece.target.x).toBe(other.slots[i].x);
+        expect(piece.target.z).toBe(other.slots[i].z);
+      }
+    }
     const pieces=new PartyPieces(material);
     pieces.sync(state,"1",draft,3);
     const ray=new T.Raycaster(new T.Vector3(0,4,-2.48),new T.Vector3(0,-1,0));

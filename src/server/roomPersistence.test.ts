@@ -8,6 +8,9 @@ import { RoomStore, RoomStorageError } from "./roomStore";
 import { snapshotRoom, roomSnapshotSchema } from "./roomSnapshot";
 import { RoomPersistence } from "./roomPersistence";
 import { DAWN_MS } from "../shared/night";
+import { SPOTS } from "../shared/floorPlan";
+import { MAIN_SWITCH } from "../shared/fixtures";
+import { SCENE_COOLDOWN_MS } from "../shared/saloon";
 import { profile } from "../shared/tableProfile";
 import { CommandCapacityError, RECEIPTS_PER_OWNER, type CommandReceipt } from "./commandReceipt";
 
@@ -62,6 +65,51 @@ afterEach(() => {
 });
 
 describe("Private transactional room storage", () => {
+  it("restores drink effects across reconnect and restart, leaving glassware and lighting behind", () => {
+    const rooms = manager();
+    const persistence = new RoomPersistence(rooms, new Map(), open());
+    const host = rooms.createRoom("Host", 5), code = host.roomCode;
+    const guest = rooms.joinRoom(code, "Guest"), id = guest.playerId;
+    const effects = { [id]: { kinds: ["glow"], grade: 2 } };
+    for (let i = 0; i < 3; i++) {
+      rooms.saloonAct(code, id, SPOTS.mix, { op: "pour", pour: 2 });
+      vi.advanceTimersByTime(SCENE_COOLDOWN_MS);
+    }
+    rooms.saloonAct(code, id, SPOTS.mix, { op: "sip" });
+    rooms.saloonAct(code, host.playerId, MAIN_SWITCH, { op: "fixture", id: MAIN_SWITCH.id, on: false });
+    rooms.disconnectPlayer(id);
+    rejoin(rooms, [guest]);
+    expect(rooms.getPublicState(code).scene).toMatchObject({ effects, cups: { [id]: { left: 3 } }, fixtures: [] });
+    rooms.addAIPlayers(code, host.playerId, host.sessionToken, 3);
+    rooms.setPlayerReady(code, id, guest.sessionToken, true);
+    rooms.startRoom(code, host.playerId, host.sessionToken);
+    persistence.close();
+    rooms.close();
+    const second = manager();
+    restore(second, open());
+    rejoin(second, [host, guest]);
+    expect(second.getPublicState(code).phase).toBe("reveal");
+    expect(second.getPublicState(code).scene).toEqual({ effects, cups: {}, revision: expect.any(Number) });
+    expect(second.getRoom(code)?.saloon?.effects(id)).toEqual(effects[id]);
+    second.restartRoom(code, host.playerId, host.sessionToken);
+    expect(second.getPublicState(code).scene?.effects).toEqual(effects);
+    second.leaveRoom(code, id, guest.sessionToken);
+    second.joinRoom(code, "Guest");
+    expect(second.getPublicState(code).scene?.effects).toBeUndefined();
+    expect(snapshotRoom(second.getRoom(code)!, null).drinkEffects).toBeUndefined();
+  });
+
+  it("rejects unknown drink effects, duplicates, invalid grades and departed owners", () => {
+    const rooms = manager(), host = rooms.createRoom("Host");
+    const snapshot = snapshotRoom(rooms.getRoom(host.roomCode)!, null);
+    for (const drinkEffects of [
+      { [host.playerId]: { kinds: ["invalid"], grade: 1 } },
+      { [host.playerId]: { kinds: ["glow", "glow"], grade: 5 } },
+      { [host.playerId]: { kinds: ["glow"], grade: 6 } },
+      { ["p_" + "0".repeat(24)]: { kinds: ["glow"], grade: 3 } },
+    ]) expect(roomSnapshotSchema.safeParse({ ...snapshot, drinkEffects }).success).toBe(false);
+  });
+
   it("restores chosen avatars and gives old private seats a stable default", () => {
     const table = () => {
       const rooms = new RoomManager([], undefined, {}, { privateTable: true });

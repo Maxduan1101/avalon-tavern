@@ -214,6 +214,32 @@ describe("Lean socket protocol", () => {
     expect(runtime.rooms.getPublicState(outside.roomCode).scene).toEqual({ revision: 0, cups: {} });
   });
 
+  it("authorizes flight after a sip and replays the airborne pose to a late guest", async () => {
+    const host = await leanClient(), guest = await leanClient(), late = await leanClient();
+    const { roomCode, playerId } = authFrom(await emitAck(host, "room:create", { name: "Host" }));
+    await emitAck(guest, "room:join", { name: "Guest", roomCode });
+    const point = { ...toUnit(0, BAR.front + .5), seated: false, jump: false };
+    const fly = encodeWalk({ ...point, flying: true });
+    const moved = vi.fn(), replay = vi.fn();
+    guest.on("m", moved);
+    late.on("table:move", replay);
+    expect(await host.timeout(1000).emitWithAck("m", fly)).toMatchObject({ ok: false, code: "INVALID_ACTION" });
+    expect(await host.timeout(1000).emitWithAck("m", encodeWalk(point))).toEqual({ ok: true });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    for (const op of [{ op: "pour", pour: 2 }, { op: "pour", pour: 2 }, { op: "pour", pour: 2 }, { op: "sip" }]) {
+      now += 1000;
+      expect(await emitAck(host, "s", op)).toEqual({ ok: true });
+    }
+    expect(await host.timeout(1000).emitWithAck("m", fly)).toEqual({ ok: true });
+    const frames = watchFrames(late);
+    await emitAck(late, "room:join", { name: "Late", roomCode });
+    await Promise.all([late, guest].map(client => emitAck(client, "clock:sync", {})));
+    expect(moved.mock.calls).toEqual([[0, encodeWalk(point)], [0, fly]]);
+    expect(frames[0].room.scene?.effects?.[playerId]?.kinds).toEqual(["glow"]);
+    expect(replay).toHaveBeenCalledWith(expect.objectContaining({ playerId, flying: true }));
+  });
+
   it("restores all-off lighting on late join, sync and socket replacement and revokes the old socket", async () => {
     const host = await leanClient(), guest = await leanClient(), replacement = await leanClient();
     const auth = authFrom(await emitAck(host, "room:create", { name: "Host" }));
@@ -395,7 +421,7 @@ describe("Socket lobby state synchronization", () => {
     expect(await client.timeout(1000).emitWithAck("room:create", { name: "Legacy" })).toMatchObject({ ok: false, code: "PROTOCOL_MISMATCH" });
     expect(runtime.rooms.roomCodes()).toEqual([]);
     const time = await client.timeout(1000).emitWithAck("clock:sync", {});
-    expect(time).toMatchObject({ ok: true, protocolVersion: 5 });
+    expect(time).toMatchObject({ ok: true, protocolVersion: 6 });
     expect(time.serverSentAt).toBeGreaterThanOrEqual(time.serverReceivedAt);
   });
 
@@ -569,6 +595,74 @@ describe("Socket lobby state synchronization", () => {
     expect(vote.leaderId).toBe(vote.players[2].id);
     expect(vote.leaderId).not.toBe(auth.playerId);
     expect(runtime.rooms.getPrivateState(auth.roomCode, auth.playerId).canVote).toBe(true);
+  });
+
+  it("shares ordered draft seats only with this table, replays after the roster and keeps proposals authoritative", async () => {
+    const { sockets, auths, roomCode } = await createStartedClients();
+    const state = runtime.rooms.getPublicState(roomCode);
+    const captain = auths.findIndex(auth => auth.playerId === state.leaderId);
+    const leader = sockets[captain];
+    const guest = (captain + 1) % sockets.length;
+    const outsider = await connectClient();
+    await emitAck(outsider, "room:create", { name: "Other table" });
+    const previews = [...sockets, outsider].map(socket => {
+      const received: unknown[] = [];
+      socket.on("team:draft", value => received.push(value));
+      return received;
+    });
+    const first = { phaseId: state.phaseId, questIndex: 0, seats: [2, 0] };
+    const removed = { ...first, seats: [0] };
+    const changed = { ...first, questIndex: 2, seats: [0, 3, 1] };
+    for (const draft of [first, removed, changed]) expect(await emitAck(leader, "team:draft", draft)).toEqual({ ok: true });
+    await Promise.all([...sockets, outsider].map(client => emitAck(client, "clock:sync", {})));
+    expect(previews).toEqual([...sockets.map((_, i) => i === captain ? [] : [first, removed, changed]), []]);
+    expect(runtime.rooms.getPublicState(roomCode)).toEqual(state);
+
+    const replacement = await connectClient(undefined, { lean: 1 });
+    const replay: unknown[] = [];
+    replacement.on("room:frame", () => replay.push("roster"));
+    replacement.on("team:draft", value => replay.push(value));
+    expect((await emitAck(replacement, "room:rejoin", auths[guest])).ok).toBe(true);
+    expect(replay).toEqual(["roster", changed]);
+    const team = [4, 1].map(i => state.players[i].id);
+    expect((await emitAck(leader, "team:propose", { ...auths[captain], team })).ok).toBe(true);
+    const vote = runtime.rooms.getPublicState(roomCode);
+    expect(vote).toMatchObject({ phase: "vote", questIndex: 0, proposal: team });
+    expect(runtime.rooms.getRoom(roomCode)?.teamDraft).toBeUndefined();
+    expect((await emitAck(leader, "team:draft", { ...first, phaseId: vote.phaseId })).ok).toBe(false);
+    expect((await emitAck(leader, "team:withdraw", auths[captain])).ok).toBe(true);
+    const reopened = runtime.rooms.getPublicState(roomCode);
+    expect(reopened).toMatchObject({ phase: "team", proposal: [], voteSubmitted: [] });
+    await emitAck(replacement, "clock:sync", {});
+    expect(replay.at(-1)).toEqual({ phaseId: reopened.phaseId, questIndex: 0, seats: [4, 1] });
+    expect((await emitAck(leader, "team:draft", first)).ok).toBe(false);
+  });
+
+  it("rejects another player's rack, invalid picks and replaced captains, then clears on captain rotation", async () => {
+    const { sockets, auths, roomCode, trackers } = await createStartedClients();
+    const state = runtime.rooms.getPublicState(roomCode);
+    const captain = auths.findIndex(auth => auth.playerId === state.leaderId);
+    const guest = (captain + 1) % sockets.length;
+    const draft = { phaseId: state.phaseId, questIndex: 0, seats: [guest] };
+    const received: unknown[] = [];
+    sockets[guest].on("team:draft", value => received.push(value));
+    expect((await emitAck(sockets[guest], "team:draft", draft)).ok).toBe(false);
+    for (const extra of [{ seats: [0, 0] }, { seats: [0, 1, 2] }, { seats: [5] }, { questIndex: 5 }, { playerId: state.leaderId }]) {
+      expect((await emitAck(sockets[captain], "team:draft", { ...draft, ...extra })).ok).toBe(false);
+    }
+    expect((await emitAck(sockets[captain], "team:draft", draft)).ok).toBe(true);
+    const replacement = await connectClient(undefined, { lean: 1 });
+    const restored = vi.fn();
+    replacement.on("team:draft", restored);
+    expect((await emitAck(replacement, "room:rejoin", auths[captain])).ok).toBe(true);
+    expect(restored).toHaveBeenCalledExactlyOnceWith(draft);
+    expect((await emitAck(sockets[captain], "team:draft", draft)).ok).toBe(false);
+    const next = trackers[guest].waitFor(s => s.phase === "team" && s.leaderId !== state.leaderId);
+    replacement.disconnect();
+    const rotated = await next;
+    expect(rotated.phaseId).not.toBe(draft.phaseId);
+    expect(runtime.rooms.getRoom(roomCode)?.teamDraft).toBeUndefined();
+    expect(received).toEqual([draft]);
   });
 
   it("broadcasts mission presentation and speech to all players for a chosen quest", async () => {

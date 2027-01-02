@@ -36,8 +36,10 @@ export interface RoomInternal {
   kin?: import("../shared/night").Kin;
   /** Who is holding the revolver and whether it came out before the finale. */
   gun?: { holder: string; early: boolean } | null;
-  /** Drinks and ambience. Ephemeral: never saved. */
+  /** Only the effects already earned by seated players survive a server restart. */
   saloon?: import("./saloon").RoomSaloon;
+  /** Live preview only, excluded from snapshots, votes and mission history. */
+  teamDraft?: import("../shared/tableFrame").TeamDraft;
   phaseId: string;
   revision: number;
   instanceId?: string;

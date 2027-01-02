@@ -1,5 +1,12 @@
 import type { PlayerPublic, PrivatePlayerState, PublicRoomState, QuestHistoryEntry } from "./game";
 
+/** Ordered, zero-based seats on the captain's rack. Never a submitted proposal. */
+export interface TeamDraft {
+  phaseId: string;
+  questIndex: number;
+  seats: number[];
+}
+
 // Personal data never goes to a room channel. Both sides keep a matched pair
 // from a single ordered connection, replaced on entry, resync and reconnect.
 export interface TableView {

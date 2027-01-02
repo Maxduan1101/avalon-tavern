@@ -20,7 +20,7 @@ import "./tavernEntry.css";
 import "./tavern.css";
 import { TavernSound } from "./tavernSound";
 import { TavernMotion } from "./tavernMotion";
-import { avatarPicker, bindAvatarPicker, saveAvatar, savedAvatar, webglCanvas } from "./tavernEntry";
+import { avatarPicker, bindAvatarPicker, saveAvatar, savedAvatar, tavernFoyer, webglCanvas } from "./tavernEntry";
 import { playGesture, tavernControls } from "./views/tavern";
 import type { TableGesture, TableMove } from "../shared/tavern";
 import type { SceneEcho } from "../shared/saloon";
@@ -45,7 +45,9 @@ import { UiStateStore } from "./state/uiState";
 type Ack = GameAck;
 type Identity = ClientIdentity;
 
-const SESSION_KEY = "awalong-lan-session";
+const tavernRooms = privateTable && document.documentElement?.dataset.tavernRooms === "1";
+const SESSION_KEY = tavernRooms ? "avalon-room-session" : "awalong-lan-session";
+const NICKNAME_KEY = "avalon-room-name";
 const RECOVERY_INTERVAL_MS = 1500;
 const STATE_SYNC_TIMEOUT_MS = 3000;
 const REQUEST_ACTIONS: Record<string, string[]> = {
@@ -61,9 +63,14 @@ const socket: Socket = io({ auth: { lean: 1 }, transports: ["websocket", "pollin
 let lean = false;
 const app = document.querySelector<HTMLDivElement>("#app");
 
-const serverState = new ServerStateStore(readSession());
-const landingMode: "create" | "join" = window.location.search.includes("room=") ? "join" : "create";
-const uiState = new UiStateStore(landingMode, { name: "", roomCode: new URLSearchParams(window.location.search).get("room") ?? "", count: "5" });
+const invite = new URLSearchParams(window.location.search).get("room")?.trim().toUpperCase() ?? "";
+const stored = readSession();
+// An invitation for another table should never reconnect the previous seat.
+const serverState = new ServerStateStore(tavernRooms && invite && invite !== stored?.roomCode ? null : stored);
+const uiState = new UiStateStore(invite ? "join" : "create", {
+  name: tavernRooms ? localStorage.getItem(NICKNAME_KEY) || randomName() : "",
+  roomCode: tavernRooms && !/^[A-F0-9]{8}$/.test(invite) ? "" : invite, count: "5",
+});
 const networkState = new NetworkStateStore(socket.connected);
 const gameAudio = new GameAudio((message) => showToast(message));
 if(privateTable) gameAudio.dispose();
@@ -112,7 +119,7 @@ const motion = new TavernMotion(app, pose => {
     socket.timeout(2500).emit("player:move", { ...authPayload(), x, y, seated, jump }, () => {});
   }
 });
-// Load the game scene only after entering a room.
+// The foyer and the table share the renderer and tavern geometry.
 let world: import("./three/world").World | undefined;
 let loadingWorld=false;
 let fallbackOnly=false;
@@ -163,12 +170,17 @@ function syncWorld() {
   const host=app!.querySelector<HTMLElement>(".inn-world");
   const state=serverState.publicState;
   const me=serverState.identity?.playerId;
-  if(!host || !state || !me || fallbackOnly || !networkState.serverConnected) return;
+  if (!host || fallbackOnly) return;
+  const foyer = host.parentElement?.classList.contains("tavern-foyer");
+  if (!foyer && (!state || !me || !networkState.serverConnected)) return;
   const stage=app!.querySelector<HTMLElement>(".inn-stage");
   if(world){
-    try { world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState }); }
+    try {
+      if (foyer) world.bindFoyer(host);
+      else if (state && me) world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState });
+    }
     catch(err){ console.warn("3D view unavailable",err); flatView(); }
-  } else if(!loadingWorld && stage) {
+  } else if(!loadingWorld && (stage || foyer)) {
     const canvas = webglCanvas();
     if (!canvas) return flatView();
     loadingWorld=true;
@@ -557,6 +569,17 @@ function render(): void {
 }
 
 function renderLanding(): void {
+  if (tavernRooms) {
+    if (world && !world.inFoyer) {
+      world.dispose();
+      world = undefined;
+    }
+    patchHtml(app!, tavernFoyer(uiState.landingDraft, uiState.showWardrobe, fallbackOnly, !!serverState.identity));
+    bindLandingActions();
+    for (const event of networkState.pendingActions) disableActionButtons(event);
+    syncWorld();
+    return;
+  }
   world?.dispose();
   world=undefined;
   patchHtml(app!, renderEntry({
@@ -626,6 +649,9 @@ function renderGame(myId: string): void {
             <strong class="evil-text"><b>${state.score.fail}</b> ${FACTION_NAMES.evil}</strong>
           </div>`}
           ${renderRoundTable(myId)}
+          ${tavernRooms && lobby ? `<button class="foyer-invite" data-action="show-share" data-room-code="${escapeHtml(state.roomCode)}" aria-label="邀请好友，房间码 ${escapeHtml(state.roomCode)}">
+            ${icon("share",15)}<span>房间码</span><b>${escapeHtml(state.roomCode)}</b>
+          </button>` : ""}
           <aside class="inn-actions" data-render-key="actions">
             ${!playing && !result ? renderTimerBanner() : ""}
             ${renderActionPanel(myId)}
@@ -637,7 +663,7 @@ function renderGame(myId: string): void {
         </section>
         <aside class="inn-book inn-records" data-render-key="records">
           ${lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
-          ${lobby && me.isHost ? `<button class="btn btn-danger" data-action="dissolve">${state.tableRules?"清空圆桌":"解散房间"}</button>` : ""}
+          ${lobby && me.isHost ? `<button class="btn btn-danger" data-action="dissolve">${state.tableRules && !tavernRooms ? "清空圆桌" : "解散房间"}</button>` : ""}
         </aside>
       </main>
     </div>
@@ -646,7 +672,7 @@ function renderGame(myId: string): void {
       <div class="modal-body">${avatarPicker(me.avatar ?? savedAvatar())}</div></section></div>` : ""}
     ${uiState.showRulesModal ? (state.tableRules ? renderTableRules(state.tableRules) : renderRulesModal(uiState.rulesPlayerCount)) : ""}
     ${uiState.showGalleryModal ? renderGalleryModal(uiState.gallerySide, uiState.galleryRole) : ""}
-    ${uiState.showShareModal ? renderShareModal(state.roomCode, getShareLinks(), privateTable) : ""}
+    ${uiState.showShareModal ? renderShareModal(state.roomCode, getShareLinks(), privateTable && !tavernRooms) : ""}
     ${uiState.showDissolveConfirm ? renderDissolveConfirmModal() : ""}
     ${uiState.showLeaveConfirm ? renderLeaveConfirmModal(state.roomCode) : ""}
     ${uiState.showRoleDetailModal && uiState.selectedRoleForDetail ? renderRoleDetailModal(uiState.selectedRoleForDetail) : ""}
@@ -759,11 +785,25 @@ function renderQuestDetailModal(questIndex: number): string {
   return views.renderQuestDetailModal(viewContext(), questIndex);
 }
 
+function randomName() {
+  const pick = (letters: string) => letters[Math.floor(Math.random() * letters.length)];
+  return (tavernRooms ? pick("季叶谢林温沈白方江顾周苏许秦柳宋陆萧") : "") +
+    pick("星青长北云暮江月凌夜") + pick("河禾风辰舟雪岚霜川影");
+}
+
 function bindLandingActions(): void {
-  bindAvatarPicker(app!, renderEvents.signal);
+  bindAvatarPicker(app!, renderEvents.signal, avatar => {
+    saveAvatar(avatar);
+    if (tavernRooms) { uiState.showWardrobe = false; render(); }
+  });
+  listen(app!.querySelector("[data-action=wardrobe]"), "click", () => {
+    uiState.showWardrobe = true;
+    render();
+  });
   listen(app!.querySelector("#seat-form"), "submit", event => {
     event.preventDefault();
-    app!.querySelector<HTMLButtonElement>("[data-action=create]")?.click();
+    const join = tavernRooms && (readInput("#roomInput") || document.activeElement?.id === "roomInput");
+    app!.querySelector<HTMLButtonElement>(join ? "[data-action=join]" : "[data-action=create]")?.click();
   });
   app!.querySelectorAll<HTMLInputElement>("#nameInput, #joinNameInput").forEach(input => {
     listen(input, "input", () => { uiState.landingDraft.name = input.value; });
@@ -776,8 +816,7 @@ function bindLandingActions(): void {
   });
   app!.querySelectorAll<HTMLButtonElement>("[data-random-name]").forEach(button => {
     listen(button, "click", () => {
-      const pick = (letters: string) => letters[Math.floor(Math.random() * letters.length)];
-      uiState.landingDraft.name = pick("星青长北云暮江月凌夜") + pick("河禾风辰舟雪岚霜川影");
+      uiState.landingDraft.name = randomName();
       render();
     });
   });
@@ -794,9 +833,7 @@ function bindLandingActions(): void {
     emitAck("room:create", { name, targetPlayerCount, avatar: savedAvatar() }, (ack) => {
       const { roomCode, playerId, sessionToken } = ack;
       if (ack.ok && roomCode && playerId && sessionToken) {
-        showPageTransition(() => {
-          setIdentity({ roomCode, playerId, sessionToken, name });
-        });
+        enterTable({ roomCode, playerId, sessionToken, name });
       } else {
         showToast(ack.error ?? "创建房间失败");
       }
@@ -804,20 +841,21 @@ function bindLandingActions(): void {
   });
 
   listen(app!.querySelector("[data-action='join']"), "click", () => {
-    const name = readInput("#joinNameInput");
+    const nameField = tavernRooms ? "#nameInput" : "#joinNameInput";
+    const name = readInput(nameField);
     const roomCode = readInput("#roomInput").toUpperCase();
     if (!name && !roomCode) {
       showToast("请输入你的名字和房间代码");
-      app!.querySelector<HTMLInputElement>("#joinNameInput")?.focus();
+      app!.querySelector<HTMLInputElement>(nameField)?.focus();
       return;
     }
     if (!name) {
       showToast("请输入你的名字");
-      app!.querySelector<HTMLInputElement>("#joinNameInput")?.focus();
+      app!.querySelector<HTMLInputElement>(nameField)?.focus();
       return;
     }
-    if (!roomCode) {
-      showToast("请输入房间代码");
+    if (!roomCode || (tavernRooms && !/^[0-9A-F]{8}$/.test(roomCode))) {
+      showToast(roomCode ? "房间码为 8 位数字或字母 A–F" : "请输入房间码");
       app!.querySelector<HTMLInputElement>("#roomInput")?.focus();
       return;
     }
@@ -825,9 +863,7 @@ function bindLandingActions(): void {
       const joinedRoomCode = ack.roomCode;
       const { playerId, sessionToken } = ack;
       if (ack.ok && joinedRoomCode && playerId && sessionToken) {
-        showPageTransition(() => {
-          setIdentity({ roomCode: joinedRoomCode, playerId, sessionToken, name });
-        });
+        enterTable({ roomCode: joinedRoomCode, playerId, sessionToken, name });
       } else {
         showToast(ack.error ?? "加入房间失败");
       }
@@ -1121,8 +1157,12 @@ function bindGameActions(myId: string): void {
   app!.querySelectorAll("[data-copy-code]").forEach((btn) => {
     listen(btn, "click", async () => {
       const code = (btn as HTMLElement).dataset.copyCode ?? "";
-      await navigator.clipboard?.writeText(code);
-      showToast("房间代码已复制！", "success");
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast("房间码已复制！", "success");
+      } catch {
+        window.prompt("请复制房间码", code);
+      }
     });
   });
 
@@ -1360,6 +1400,10 @@ function bindModalActions(): void {
 }
 
 function emitAck(event: string, payload: Record<string, unknown>, callback: (ack: Ack) => void): void {
+  if (tavernRooms && (event === "room:create" || event === "room:join")) {
+    if (serverState.identity || networkState.pendingActions.has("room:create") || networkState.pendingActions.has("room:join")) return;
+    if (!ensureServerConnected()) return;
+  }
   if (networkState.pendingActions.has(event)) {
     return;
   }
@@ -1482,6 +1526,17 @@ function authPayload(): Record<string, string> {
   };
 }
 
+function enterTable(next: Identity): void {
+  if (!tavernRooms) return showPageTransition(() => setIdentity(next));
+  clearToast();
+  localStorage.setItem(NICKNAME_KEY, next.name);
+  uiState.landingDraft.name = next.name;
+  uiState.landingDraft.roomCode = "";
+  uiState.showWardrobe = false;
+  if (invite) window.history.replaceState(null, "", window.location.pathname);
+  setIdentity(next);
+}
+
 function setIdentity(next: Identity): void {
   serverState.identity = next;
   networkState.sessionReady = true;
@@ -1505,10 +1560,10 @@ function clearSession(): void {
   networkState.pendingActions.clear();
   networkState.stateSyncGeneration++;
   networkState.syncInFlight = false;
+  if (!tavernRooms || readSession()?.playerId === serverState.identity?.playerId) localStorage.removeItem(SESSION_KEY);
   serverState.clear();
   uiState.pendingTeamDraftKey = "";
   uiState.pendingQuestIndex = 0;
-  localStorage.removeItem(SESSION_KEY);
 }
 
 function reconcilePendingTeam(state: PublicRoomState): void {
@@ -1526,13 +1581,16 @@ function reconcilePendingTeam(state: PublicRoomState): void {
   uiState.pendingTeam = new Set([...uiState.pendingTeam].filter((playerId) => validPlayerIds.has(playerId)).slice(0, getTeamSizeForDisplay(uiState.pendingQuestIndex)));
 }
 
-function showToast(message: string, type: "info" | "success" | "error" = "info"): void {
+function clearToast(): void {
   document.querySelector(".toast")?.remove();
   if (uiState.toastTimer !== null) {
     window.clearTimeout(uiState.toastTimer);
     uiState.toastTimer = null;
   }
+}
 
+function showToast(message: string, type: "info" | "success" | "error" = "info"): void {
+  clearToast();
   const icons = { info: "info", success: "check", error: "alert" };
   const titles = { info: "房间提示", success: "操作完成", error: "操作未完成" };
   const toastElement = document.createElement("div");
@@ -1544,17 +1602,9 @@ function showToast(message: string, type: "info" | "success" | "error" = "info")
     <button class="toast-close icon-btn" type="button" title="关闭提示" aria-label="关闭提示">${icon("close")}</button>
   `;
 
-  const closeToast = () => {
-    toastElement.remove();
-    if (uiState.toastTimer !== null) {
-      window.clearTimeout(uiState.toastTimer);
-      uiState.toastTimer = null;
-    }
-  };
-
-  toastElement.querySelector(".toast-close")?.addEventListener("click", closeToast);
+  toastElement.querySelector(".toast-close")?.addEventListener("click", clearToast);
   document.body.appendChild(toastElement);
-  uiState.toastTimer = window.setTimeout(closeToast, 6000);
+  uiState.toastTimer = window.setTimeout(clearToast, 6000);
 }
 
 function readInput(selector: string): string {
@@ -1630,10 +1680,12 @@ function getShareLinks(): Array<{ label: string; url: string }> {
   const currentUrl = `${currentOrigin}${roomParam}`;
   if (privateTable) {
     const urls = [...new Set([currentOrigin, ...state.localUrls.map(url => new URL(url).origin)])];
-    return urls.filter(url => {
+    const targets = urls.filter(url => {
       const host = new URL(url).hostname;
       return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]";
-    }).map(url => ({ label: url === currentOrigin ? "当前链接" : "局域网链接", url }));
+    });
+    if (tavernRooms && !targets.length) return [{ label: "本机链接", url: currentUrl }];
+    return targets.map(url => ({ label: url === currentOrigin ? "当前链接" : "局域网链接", url: tavernRooms ? url + roomParam : url }));
   }
   const localhostUrl = state.localUrls.find((url) => url.includes("localhost")) ?? `http://localhost:3000${roomParam}`;
   const lanUrl = state.localUrls.find((url) => !url.includes("localhost")) ?? currentUrl;

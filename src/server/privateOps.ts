@@ -44,7 +44,7 @@ export function privateOps(file:string,admin:string,edge:string,publicOrigin:str
       const room=manager.getRoom(code);
       if(!room)continue;
       seats+=room.players.length;
-      online+=room.players.filter(player=>player.connected).length;
+      online+=room.players.filter(player=>player.connected&&!player.isAI).length;
       active ||= room.phase!=="lobby" && room.phase!=="result";
       phase=phases[room.phase];
     }

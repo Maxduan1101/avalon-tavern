@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { brew, MEASURES, POURS, SIPS } from "../shared/drinks";
-import { BAR, SPOTS } from "../shared/floorPlan";
+import { brew, seal } from "./drinkBook";
+import { MEASURES, POURS, SIPS } from "../shared/drinks";
+import { BAR, ROOM, SPOTS, TABLE, settle } from "../shared/floorPlan";
+import { DEFAULT_FIXTURES, FIXTURES, FRONT_DOOR, MAIN_SWITCH } from "../shared/fixtures";
 import type { RoomPhase } from "../shared/game";
 import { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS, sceneOpSchema, type SceneEcho, type SceneOp } from "../shared/saloon";
 import { GameError } from "../shared/errors";
@@ -45,19 +47,85 @@ describe("a fresh saloon", () => {
     expect(Object.keys(view).sort()).toEqual(["cups", "revision"]);
     view.cups[A].left = 0;
     view.cups[A].mix.push(5);
-    view.cups[B] = { mix: [1, 2, 3], left: SIPS };
+    view.cups[B] = { mix: [1, 2, 3], left: SIPS, seal:seal([1, 2, 3]) };
     if (reply.k !== "cup" || !reply.cup) throw Error("Expected a full glass");
     reply.cup.mix.length = 0;
-    expect(saloon.view()).toEqual({ cups: { [A]: { mix: [0, 0, 0], left: SIPS } }, revision: 3 });
+    expect(saloon.view()).toEqual({ cups: { [A]: { mix: [0, 0, 0], left: SIPS, seal:seal([0, 0, 0]) } }, revision: 3 });
   });
 
   it("accepts every documented scene op and nothing else", () => {
     for (const op of [{ op: "sip" }, { op: "put" }, { op: "pour", pour: 0 }, { op: "pour", pour: 5 }]) {
       expect(sceneOpSchema.safeParse(op).success, JSON.stringify(op)).toBe(true);
     }
-    for (const bad of [{ op: "lamp" }, { op: "record" }, { op: "fire" }, { op: "cat" }, { op: "darts" }, { op: "take" }, { op: "pour" }, { op: "pour", pour: 6 }, { op: "pour", pour: -1 }, { op: "pour", pour: 1.5 }, { op: "pour", pour: "0" }, { op: "pour", pour: 0, extra: 1 }, { op: "dance" }, { kind: "lamp" }, null, "lamp"]) {
+    for (const bad of [{ op: "lamp" }, { op: "record" }, { op: "fire" }, { op: "cat" }, { op: "darts" }, { op: "take" }, { op: "pour" }, { op: "pour", pour: POURS.length }, { op: "pour", pour: -1 }, { op: "pour", pour: 1.5 }, { op: "pour", pour: "0" }, { op: "pour", pour: 0, extra: 1 }, { op: "dance" }, { kind: "lamp" }, null, "lamp"]) {
       expect(sceneOpSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
+  });
+});
+
+describe("room fixtures", () => {
+  const open = { op: "fixture", id: FRONT_DOOR.id, on: true } as const;
+  const doorway = settle(FRONT_DOOR.x, FRONT_DOOR.z);
+
+  it("accepts a bounded integer id and a boolean only", () => {
+    const room = new RoomSaloon();
+    for (const bad of [
+      ...[-1, .5, FIXTURES.length, NaN, Infinity, "0"].map(id => ({ ...open, id })),
+      ...[undefined, null, 0, "false"].map(on => ({ ...open, on })),
+    ]) {
+      expect(sceneOpSchema.safeParse(bad).success).toBe(false);
+      expect(fail(() => room.act(A, doorway, bad as SceneOp, T0, FREE)).code).toBe("INVALID_ACTION");
+    }
+    for (const extra of [{ playerId: B }, { x: 1 }, { z: 1 }, { roomCode: "ABCDE" }]) {
+      expect(sceneOpSchema.safeParse({ ...open, ...extra }).success).toBe(false);
+    }
+    expect(room.view()).toEqual(emptyScene());
+  });
+
+  it("lets a walker operate every fixture and sends sorted active ids only for nondefault states", () => {
+    const room = new RoomSaloon();
+    const active = new Set(DEFAULT_FIXTURES);
+    let n = 0;
+    for (const target of [MAIN_SWITCH, ...FIXTURES.filter(f => f.kind !== "main").reverse(), ...FIXTURES]) {
+      const { id } = target, on = !active.has(id);
+      const op = sceneOpSchema.parse({ op: "fixture", id, on });
+      const spot = settle(target.x, target.z);
+      expect(room.act(A, spot, op, T0 + n++ * SCENE_COOLDOWN_MS, FREE)).toEqual({ k: "fixture", id, on, playerId: A });
+      if (on) active.add(id);
+      else active.delete(id);
+      const view = room.view();
+      expect(view.revision).toBe(n);
+      expect(view.fixtures ?? DEFAULT_FIXTURES).toEqual([...active].sort((a, b) => a - b));
+      view.fixtures?.push(-1);
+      expect(room.view().fixtures ?? DEFAULT_FIXTURES).not.toContain(-1);
+    }
+    expect(room.view()).toEqual(emptyScene(n));
+  });
+
+  it("rejects distant, outside and seated actions before spending the cooldown", () => {
+    const room = new RoomSaloon();
+    for (const phase of ["reveal", "vote", "mission", "missionResult", "assassin"] as const) {
+      expect(fail(() => room.act(A, doorway, open, T0, phase)).code).toBe("WRONG_PHASE");
+    }
+    const edge = FRONT_DOOR.z - FRONT_DOOR.reach;
+    for (const pos of [seatPoint(0, 6), { x: 0, z: ROOM.south + .1 }, { x: 0, z: NaN }, { x: 0, z: edge - .61 }]) {
+      expect(fail(() => room.act(A, pos, open, T0, FREE)).code).toBe("NOT_AUTHORIZED");
+    }
+    expect(room.view()).toEqual(emptyScene());
+    expect(room.act(A, { x: 0, z: edge - .59 }, open, T0, "speech").k).toBe("fixture");
+  });
+
+  it("prevents stale writes and rapid flips, retaining shared changes when players leave or cups clear", () => {
+    const room = new RoomSaloon(), close = { ...open, on: false };
+    room.act(A, doorway, open, T0, FREE);
+    expect(fail(() => room.act(B, doorway, open, T0, FREE)).code).toBe("REQUEST_CONFLICT");
+    expect(fail(() => room.act(B, doorway, close, T0 + SCENE_COOLDOWN_MS - 1, FREE)).code).toBe("RATE_LIMITED");
+    expect(fail(() => room.act(A, MIX, { op: "glass" }, T0, FREE)).code).toBe("RATE_LIMITED");
+    room.drop(A);
+    room.clearCups();
+    expect(room.view()).toEqual({ ...emptyScene(1), fixtures: [MAIN_SWITCH.id, FRONT_DOOR.id] });
+    room.act(B, doorway, close, T0 + SCENE_COOLDOWN_MS, FREE);
+    expect(room.view()).toEqual(emptyScene(2));
   });
 });
 
@@ -74,12 +142,12 @@ describe("pouring", () => {
 
     const third = saloon.act(A, MIX, { op: "pour", pour: 1 }, T0 + 2 * SCENE_COOLDOWN_MS, FREE);
     // Three measures make a glass you can drink; the order is kept as poured.
-    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [1, 3, 1], left: SIPS } });
-    expect(saloon.cup(A)).toEqual({ mix: [1, 3, 1], left: SIPS });
-    expect(saloon.view().cups[A]).toEqual({ mix: [1, 3, 1], left: SIPS });
+    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [1, 3, 1], left: SIPS, seal:seal([1, 3, 1]) } });
+    expect(saloon.cup(A)).toEqual({ mix: [1, 3, 1], left: SIPS, seal:seal([1, 3, 1]) });
+    expect(saloon.view().cups[A]).toEqual({ mix: [1, 3, 1], left: SIPS, seal:seal([1, 3, 1]) });
   });
 
-  it("fills a glass from any three of the six bottles, in any order", () => {
+  it("fills a glass from any three of the bottles, in any order", () => {
     for (const a of POURS.keys()) for (const b of POURS.keys()) for (const c of POURS.keys()) {
       const saloon = new RoomSaloon(), mix = [a, b, c], label = mix.join("");
       let t = T0;
@@ -90,8 +158,8 @@ describe("pouring", () => {
           expect(reply, label).toEqual({ k: "pour", playerId: A, pour });
           expect(saloon.cup(A), label).toEqual({ mix: mix.slice(0, i + 1), left: 0 });
         } else {
-          expect(reply, label).toEqual({ k: "cup", playerId: A, cup: { mix, left: SIPS } });
-          expect(saloon.cup(A), label).toEqual({ mix, left: SIPS });
+          expect(reply, label).toEqual({ k: "cup", playerId: A, cup: { mix, left: SIPS, seal:seal(mix) } });
+          expect(saloon.cup(A), label).toEqual({ mix, left: SIPS, seal:seal(mix) });
         }
       });
       const drink = brew(mix);
@@ -128,7 +196,7 @@ describe("pouring", () => {
     expect(saloon.act(A, edge, { op: "pour", pour: 0 }, T0, FREE)).toEqual({ k: "pour", playerId: A, pour: 0 });
   });
 
-  it("has no bottle outside the six on the shelf", () => {
+  it("has no bottle outside the on the shelf", () => {
     const saloon = new RoomSaloon();
     for (const pour of [-1, POURS.length, 2.5, Number.NaN]) {
       expect(fail(() => saloon.act(A, MIX, { op: "pour", pour }, T0, FREE)).code).toBe("INVALID_ACTION");
@@ -141,7 +209,7 @@ describe("pouring", () => {
     handed(saloon, A);
     const busy = fail(() => saloon.act(A, MIX, { op: "pour", pour: 0 }, T0 + 4 * SCENE_COOLDOWN_MS, FREE));
     expect(busy.code).toBe("REQUEST_CONFLICT");
-    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS });
+    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS, seal:seal([0, 0, 0]) });
   });
 
   it("starts a fresh glass once a finished one has been set down or drunk", () => {
@@ -151,7 +219,7 @@ describe("pouring", () => {
     saloon.act(B, MIX, { op: "pour", pour: 1 }, T0 + 2 * SCENE_COOLDOWN_MS, FREE);
     // Two measures waiting on the counter are topped up, not discarded.
     saloon.act(A, MIX, { op: "pour", pour: 2 }, T0 + 3 * SCENE_COOLDOWN_MS, FREE);
-    expect(saloon.cup(A)).toEqual({ mix: [4, 4, 2], left: SIPS });
+    expect(saloon.cup(A)).toEqual({ mix: [4, 4, 2], left: SIPS, seal:seal([4, 4, 2]) });
     expect(saloon.cup(B)).toEqual({ mix: [1], left: 0 });
     // A departing player leaves no partial glass behind.
     saloon.drop(B);
@@ -184,8 +252,8 @@ describe("sipping and putting down", () => {
     // A half glass cannot be drunk from.
     expect(fail(() => saloon.act(A, seatPoint(0, 6), { op: "sip" }, T0 + 2 * SCENE_COOLDOWN_MS, FREE)).code).toBe("REQUEST_CONFLICT");
     const third = saloon.act(A, MIX, { op: "pour", pour: 0 }, T0 + 2 * SCENE_COOLDOWN_MS, FREE);
-    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [0, 0, 0], left: SIPS } });
-    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS });
+    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [0, 0, 0], left: SIPS, seal:seal([0, 0, 0]) } });
+    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS, seal:seal([0, 0, 0]) });
   });
 
   it("shares a complete copy of the glass in the final pour event", () => {
@@ -193,8 +261,8 @@ describe("sipping and putting down", () => {
     saloon.act(A, MIX, { op: "pour", pour: 2 }, T0, FREE);
     saloon.act(A, MIX, { op: "pour", pour: 2 }, T0 + SCENE_COOLDOWN_MS, FREE);
     const reply = saloon.act(A, MIX, { op: "pour", pour: 2 }, T0 + 2 * SCENE_COOLDOWN_MS, FREE);
-    expect(saloon.view().cups[A]).toEqual({ mix: [2, 2, 2], left: SIPS });
-    expect(reply).toEqual({ k: "cup", playerId: A, cup: { mix: [2, 2, 2], left: SIPS } });
+    expect(saloon.view().cups[A]).toEqual({ mix: [2, 2, 2], left: SIPS, seal:seal([2, 2, 2]) });
+    expect(reply).toEqual({ k: "cup", playerId: A, cup: { mix: [2, 2, 2], left: SIPS, seal:seal([2, 2, 2]) } });
   });
 
   it("does not finish a glass when the pour is out of reach", () => {
@@ -211,7 +279,7 @@ describe("sipping and putting down", () => {
     const seat = seatPoint(0, 6);
     const reply = saloon.act(A, seat, { op: "sip" }, next + 10_000, SEATED);
     expect(reply).toEqual({ k: "sip", playerId: A, left: SIPS - 1, kick: brew([3, 3, 3]).kick, color: brew([3, 3, 3]).color, mix: [3, 3, 3] });
-    expect(saloon.cup(A)).toEqual({ mix: [3, 3, 3], left: SIPS - 1 });
+    expect(saloon.cup(A)).toEqual({ mix: [3, 3, 3], left: SIPS - 1, seal:seal([3, 3, 3]) });
   });
 
   it("reports the named drink's colour and kick as the glass empties", () => {
@@ -261,9 +329,9 @@ describe("sipping and putting down", () => {
     // A glass in hand can be put down, but only back at the counter.
     saloon.drop(A);
     const { next } = handed(saloon, A, 1, T0 + 3 * SCENE_COOLDOWN_MS);
-    expect(saloon.cup(A)).toEqual({ mix: [1, 1, 1], left: SIPS });
+    expect(saloon.cup(A)).toEqual({ mix: [1, 1, 1], left: SIPS, seal:seal([1, 1, 1]) });
     expect(fail(() => saloon.act(A, { x: 0, z: 0 }, { op: "put" }, next, FREE)).code).toBe("NOT_AUTHORIZED");
-    expect(saloon.cup(A)).toEqual({ mix: [1, 1, 1], left: SIPS });
+    expect(saloon.cup(A)).toEqual({ mix: [1, 1, 1], left: SIPS, seal:seal([1, 1, 1]) });
     const reply = saloon.act(A, MIX, { op: "put" }, next + SCENE_COOLDOWN_MS, FREE);
     expect(reply).toEqual({ k: "cup", playerId: A, cup: null });
     expect(saloon.cup(A)).toBeNull();
@@ -312,14 +380,14 @@ describe("sipping and putting down", () => {
     expect(saloon.cup(A)).toEqual({ mix: [4], left: 0 });
     saloon.act(A, MIX, { op: "pour", pour: 5 }, t + SCENE_COOLDOWN_MS, FREE);
     const third = saloon.act(A, MIX, { op: "pour", pour: 5 }, t + 2 * SCENE_COOLDOWN_MS, FREE);
-    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [4, 5, 5], left: SIPS } });
+    expect(third).toEqual({ k: "cup", playerId: A, cup: { mix: [4, 5, 5], left: SIPS, seal:seal([4, 5, 5]) } });
   });
 
   it("puts a half-drunk glass down and starts the next one clean", () => {
     const saloon = new RoomSaloon();
     const { next } = handed(saloon, A, 2);
     saloon.act(A, MIX, { op: "sip" }, next, FREE);
-    expect(saloon.cup(A)).toEqual({ mix: [2, 2, 2], left: SIPS - 1 });
+    expect(saloon.cup(A)).toEqual({ mix: [2, 2, 2], left: SIPS - 1, seal:seal([2, 2, 2]) });
     const put = saloon.act(A, MIX, { op: "put" }, next + SCENE_COOLDOWN_MS, FREE);
     expect(put).toEqual({ k: "cup", playerId: A, cup: null });
     saloon.act(A, MIX, { op: "pour", pour: 3 }, next + 2 * SCENE_COOLDOWN_MS, FREE);
@@ -369,7 +437,7 @@ describe("counter access", () => {
       expect(fail(() => saloon.act(B, MIX, { op: "pour", pour: 0 }, next, phase)).code, phase).toBe("WRONG_PHASE");
     }
     // A's glass is still in hand and B has none: nothing was spilled on the way.
-    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS });
+    expect(saloon.cup(A)).toEqual({ mix: [0, 0, 0], left: SIPS, seal:seal([0, 0, 0]) });
     expect(saloon.cup(B)).toBeNull();
     // The lobby, the talk and the results are free time.
     for (const phase of ["lobby", "team", "proposalResult", "speech", "result"] as const) {
@@ -476,12 +544,69 @@ describe("seatPoint", () => {
   it("hands out the world position of a chair and survives an empty or odd count", () => {
     for (let count = 1; count <= 10; count++) for (let i = 0; i < count; i++) {
       const point = seatPoint(i, count);
-      expect(Math.hypot(point.x, point.z)).toBeCloseTo(3.05, 5);
+      expect(Math.hypot(point.x, point.z)).toBeCloseTo(TABLE.seat, 5);
       expect(Object.keys(point).sort()).toEqual(["x", "z"]);
     }
     expect(Number.isFinite(seatPoint(0, 0).x)).toBe(true);
     expect(seatPoint(0, 6)).toEqual(seatPoint(0, 1));
     expect(seatPoint(0, 4).x).toBeCloseTo(0, 6);
-    expect(seatPoint(1, 4)).toEqual({ x: 3.05, z: expect.closeTo(0, 6) });
+    expect(seatPoint(1, 4)).toEqual({ x: TABLE.seat, z: expect.closeTo(0, 6) });
+  });
+});
+
+describe("loose glassware",()=>{
+  it("takes an empty glass and shares it without losing the partial mix or a single sip",()=>{
+    const bar=new RoomSaloon();
+    const rest={x:5,z:2};
+    const act=(id:string,op:SceneOp,n:number,point:{x:number;z:number}=MIX)=>bar.act(id,point,op,T0+n*1000,FREE);
+    expect(act(A,{op:"glass"},0)).toMatchObject({k:"cup",cup:{mix:[],left:0}});
+    expect(()=>act(A,{op:"glass"},1)).toThrow();
+    act(A,{op:"pour",pour:6},2);
+    act(A,{op:"place",...rest},3,rest);
+    const first=bar.view().placed![0];
+    expect(first.cup.mix).toEqual([6]);
+    expect(bar.cup(A)).toBeNull();
+    const pick={op:"collect",id:first.id} as const;
+    expect(()=>act(C,pick,4)).toThrow();
+    expect(()=>bar.act(C,rest,pick,T0+4000,SEATED)).toThrow();
+    expect(act(B,pick,4,rest)).toMatchObject({k:"collect",cup:{mix:[6]}});
+    expect(()=>act(C,pick,5,rest)).toThrow();
+    expect(bar.view().placed).toBeUndefined();
+    act(B,{op:"pour",pour:12},6);
+    act(B,{op:"pour",pour:14},7);
+    act(B,{op:"sip"},8,rest);
+    expect(bar.cup(B)).toMatchObject({left:3,seal:{grade:5}});
+    act(B,{op:"place",...rest},9,rest);
+    const g=bar.view().placed![0];
+    g.cup.mix.length=0;g.cup.seal!.grade=1;
+    expect(g.id).not.toBe(first.id);
+    bar.drop(B);
+    act(A,{op:"collect",id:g.id},10,rest);
+    expect(bar.cup(A)).toMatchObject({left:3,mix:[6,12,14],seal:{grade:5}});
+    expect(bar.cup(C)).toBeNull();
+    act(A,{op:"place",...rest},11,rest);
+    bar.clearCups();
+    expect(bar.view().placed).toBeUndefined();
+  });
+  it("validates pickup ids and computes legal rests from the tavern layout",()=>{
+    const bar=new RoomSaloon();
+    const pos={x:5,z:3};
+    const place={op:"place",...pos} as const;
+    for(const bad of [{...place,x:NaN},{...place,y:25},{op:"collect",id:1.2},{op:"collect",id:-1},
+      {op:"glass",mix:[1,1,1]},{op:"pour",pour:17,grade:5}])expect(sceneOpSchema.safeParse(bad).success).toBe(false);
+    for(const item of [place,{op:"glass"},{op:"collect",id:2},{op:"pour",pour:17}])
+      expect(sceneOpSchema.safeParse(item).success).toBe(true);
+    expect(()=>bar.act(A,pos,place,T0,FREE)).toThrow();
+    expect(()=>bar.act(A,pos,{op:"glass"},T0,FREE)).toThrow();
+    bar.act(A,MIX,{op:"glass"},T0,FREE);
+    expect(()=>bar.act(A,MIX,place,T0+1000,FREE)).toThrow();
+    expect(()=>bar.act(A,pos,place,T0+1000,SEATED)).toThrow();
+    expect(()=>bar.act(A,{x:15,z:2},{...place,x:16},T0+1000,FREE)).toThrow();
+    expect(bar.view().placed).toBeUndefined();
+    bar.act(A,pos,place,T0+2000,FREE);
+    bar.act(B,MIX,{op:"glass"},T0+2100,FREE);
+    expect(()=>bar.act(B,pos,place,T0+2500,FREE)).toThrow();
+    expect(bar.view().placed).toHaveLength(1);
+    expect(bar.cup(B)).toEqual({mix:[],left:0});
   });
 });

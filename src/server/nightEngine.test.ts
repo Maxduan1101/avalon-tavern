@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { PrivateNight, RoleKey } from "../shared/game";
 import type { HouseRuleId } from "../shared/houseRules";
-import { BOW_MS, CALL_MS, DAWN_MS, LOOK_MS, PEEK_MS, TAKE_MS, calledStep, type NightStep } from "../shared/night";
-import { AVATARS } from "../shared/tavern";
-import { NightEngine, STEP_LABEL, privateNight, publicNight, type SavedNight } from "./nightEngine";
+import { DAWN_MS, calledStep, type NightStep } from "../shared/night";
+import { avatarForSeat } from "../shared/tavern";
+import { NightEngine, privateNight, publicNight, type SavedNight } from "./nightEngine";
 import type { RoomInternal } from "./roomTypes";
 
 const HOUR = 3_600_000;
@@ -27,19 +27,18 @@ const SIGHTS: Record<string, Pick<PrivateNight, "flame" | "lit">> = {
 };
 
 type Hook = (room: RoomInternal) => void;
-let finish: Mock<Hook>, changed: Mock<Hook>, engine: NightEngine;
+let finish: Mock<Hook>, engine: NightEngine;
 beforeEach(() => {
   vi.useFakeTimers();
   finish = vi.fn<Hook>();
-  changed = vi.fn<Hook>();
-  engine = new NightEngine({ finish, changed });
+  engine = new NightEngine({ finish });
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 /** An ordinary match that has just been dealt. The night only looks at the seats and the board. */
 function table(house: HouseRuleId[] = ["kinAll"], cast = CAST): RoomInternal {
   const players = Object.entries(cast).map(([id, role], position) => ({
-    id, role, position, name: id, sessionToken: `s_${id}`, avatar: AVATARS[position], isHost: position === 0,
+    id, role, position, name: id, sessionToken: `s_${id}`, avatar: avatarForSeat(position), isHost: position === 0,
     isAI: false, connected: true, ready: true, servantVariant: null,
   }));
   return {
@@ -62,9 +61,17 @@ const everyone = (room: RoomInternal, action: "peek" | "bow" | "rise") => room.p
 const runOut = (room: RoomInternal) => vi.advanceTimersByTime(room.timer!.deadline - Date.now());
 const seat = (room: RoomInternal, id: string, connected: boolean) => { room.players.find(player => player.id === id)!.connected = connected; };
 function skipTo(room: RoomInternal, step: NightStep): RoomInternal {
-  for (let i = 0; i < 20 && stepOf(room) !== step; i++) runOut(room);
+  for (let i = 0; i < 20 && stepOf(room) !== step; i++) {
+    const night = publicNight(room)!;
+    if (night.step === "peek" || night.step === "bow") everyone(room, night.step);
+    else if (night.step === "dawn") runOut(room);
+    else for (const id of IDS) {
+      const mine = view(room, id);
+      if (mine?.raised) engine.act(room, id, "lower");
+      else if (!night.looking && mine?.called && !mine.waiting) engine.act(room, id, "rise");
+    }
+  }
   expect(stepOf(room)).toBe(step);
-  changed.mockClear();
   return room;
 }
 
@@ -72,7 +79,7 @@ describe("looking at the card, then bowing", () => {
   it("starts quietly, with time for slow readers", () => {
     const room = begin();
     expect(publicNight(room)).toEqual({ step: "peek", done: [], paused: false, raised: 0, looking: false, restless: 0 });
-    expect(room.timer).toMatchObject({ kind: "reveal", label: STEP_LABEL.peek, durationMs: PEEK_MS, deadline: Date.now() + PEEK_MS });
+    expect(room.timer).toBeNull();
     expect(Object.values(views(room))).toEqual(IDS.map(() => null));
   });
 
@@ -110,27 +117,14 @@ describe("looking at the card, then bowing", () => {
     }
   });
 
-  it("moves on without someone who dozed off, and tells the table", () => {
-    const room = begin();
-    vi.advanceTimersByTime(PEEK_MS - 1);
-    expect(stepOf(room)).toBe("peek");
-    vi.advanceTimersByTime(1);
-    expect(stepOf(room)).toBe("bow");
-    expect(changed).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(BOW_MS);
-    expect(stepOf(room)).toBe("evil");
-    expect(changed).toHaveBeenCalledTimes(2);
-    expect(changed).toHaveBeenLastCalledWith(room);
-  });
-
-  it("gives the next step its full time when the last one ends at the last moment", () => {
-    const room = begin();
-    vi.advanceTimersByTime(PEEK_MS - 1);
-    everyone(room, "peek");
-    vi.advanceTimersByTime(BOW_MS - 1);
-    expect(stepOf(room)).toBe("bow");
-    vi.advanceTimersByTime(1);
-    expect(stepOf(room)).toBe("evil");
+  it.each(["peek", "bow"] as const)("never answers %s on behalf of a slow player", step => {
+    const room = skipTo(begin(), step);
+    for (const id of IDS.slice(1)) engine.act(room, id, step);
+    vi.advanceTimersByTime(HOUR);
+    expect(publicNight(room)).toMatchObject({ step, done: IDS.slice(1) });
+    expect(room.timer).toBeNull();
+    engine.act(room, IDS[0], step);
+    expect(stepOf(room)).not.toBe(step);
   });
 });
 
@@ -168,7 +162,7 @@ describe("answering the raven", () => {
 
   it("only the assassin reaches for the gun", () => {
     const room = skipTo(begin(), "gun");
-    expect(room.timer).toMatchObject({ label: STEP_LABEL.gun, durationMs: TAKE_MS });
+    expect(room.timer).toBeNull();
     expect(IDS.filter(id => view(room, id)!.called)).toEqual(["id_ass"]);
     engine.act(room, "id_ass", "rise");
     expect(publicNight(room)).toMatchObject({ raised: 1, looking: true });
@@ -184,27 +178,26 @@ describe("answering the raven", () => {
       told.push(JSON.stringify(publicNight(room)));
       for (const id of IDS.filter(id => view(room, id)!.called)) {
         engine.act(room, id, "rise");
-        told.push(JSON.stringify(publicNight(room)), JSON.stringify(room.timer!.label));
+        told.push(JSON.stringify(publicNight(room)), JSON.stringify(view(room, "id_obe")));
       }
       expect(publicNight(room)).toMatchObject({ looking: true, done: [] });
-      runOut(room);
+      for (const id of IDS.filter(id => view(room, id)?.raised)) engine.act(room, id, "lower");
     }
     expect(stepOf(room)).toBe("dawn");
     expect(told.length).toBeGreaterThan(15);
     for (const id of IDS) expect(told.join()).not.toContain(id);
   });
 
-  it("ends the look on time and lays the head back down", () => {
+  it("keeps a look open until that player confirms", () => {
     const room = skipTo(begin(), "merlin");
     engine.act(room, "id_mer", "rise");
-    expect(room.timer).toMatchObject({ durationMs: LOOK_MS, deadline: Date.now() + LOOK_MS });
-    vi.advanceTimersByTime(LOOK_MS - 1);
+    expect(room.timer).toBeNull();
+    vi.advanceTimersByTime(HOUR);
+    engine.act(room, "id_ann", "lower");
     expect(view(room, "id_mer")).toMatchObject({ raised: true, ...SIGHTS.id_mer });
-    expect(changed).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+    expect(publicNight(room)).toMatchObject({ step: "merlin", raised: 1, looking: true });
+    engine.act(room, "id_mer", "lower");
     expect(publicNight(room)).toMatchObject({ step: "percival", raised: 0, looking: false });
-    expect(view(room, "id_mer")).toEqual(NOBODY);
-    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it("moves on at once when the one who was looking lowers their head", () => {
@@ -214,8 +207,7 @@ describe("answering the raven", () => {
     expect(engine.act(room, "id_mer", "lower")).toEqual({ accepted: true, changed: true });
     expect(publicNight(room)).toMatchObject({ step: "percival", raised: 0, looking: false });
     expect(view(room, "id_mer")).toEqual(NOBODY);
-    // The look's own clock must not cut the next call short.
-    vi.advanceTimersByTime(CALL_MS - 1);
+    vi.advanceTimersByTime(HOUR);
     expect(publicNight(room)).toMatchObject({ step: "percival", looking: false });
   });
 
@@ -260,7 +252,6 @@ describe("raising a head out of turn", () => {
       const before = [publicNight(room), views(room), room.timer?.deadline];
       expect(engine.act(room, id, "rise")).toEqual(outcome);
       expect([publicNight(room), views(room), room.timer?.deadline]).toEqual(before);
-      expect(changed).not.toHaveBeenCalled();
     };
     quietly("id_ann", { accepted: true, changed: false });
     quietly("id_ann", { accepted: false, changed: false });
@@ -282,58 +273,75 @@ describe("raising a head out of turn", () => {
   });
 });
 
-describe("a table that falls asleep", () => {
-  it("lets the last sleepers look when the call closes", () => {
+describe("manual turns and permanent departures", () => {
+  it("never raises a missing response, and sends waiting only to the person who answered", () => {
     const room = skipTo(begin(), "evil");
     engine.act(room, "id_ass", "rise");
-    vi.advanceTimersByTime(CALL_MS - 1);
-    expect(publicNight(room)).toMatchObject({ raised: 1, looking: false });
-    vi.advanceTimersByTime(1);
-    expect(publicNight(room)).toMatchObject({ raised: 3, looking: true });
-    expect(changed).toHaveBeenCalledTimes(1);
-    for (const id of ["id_ass", "id_mog", "id_mdr"]) expect(view(room, id)).toMatchObject({ raised: true, ...SIGHTS[id] });
-    vi.advanceTimersByTime(LOOK_MS);
+    vi.advanceTimersByTime(HOUR);
+    expect(publicNight(room)).toMatchObject({ step: "evil", raised: 1, looking: false });
+    expect(view(room, "id_ass")).toEqual({ ...NOBODY, called: true, waiting: true });
+    expect(view(room, "id_mog")).toEqual({ ...NOBODY, called: true });
+    expect(view(room, "id_per")).toEqual(NOBODY);
+  });
+
+  it("keeps the last player's look open, even when the others confirm or leave", () => {
+    const room = skipTo(begin(), "evil");
+    for (const id of ["id_ass", "id_mog", "id_mdr"]) engine.act(room, id, "rise");
+    engine.act(room, "id_ass", "lower");
+    engine.leave(room, "id_mdr");
+    vi.advanceTimersByTime(HOUR);
+    expect(publicNight(room)).toMatchObject({ step: "evil", raised: 1, looking: true });
+    expect(view(room, "id_ass")).toEqual({ ...NOBODY, called: true });
+    expect(view(room, "id_mog")).toMatchObject(SIGHTS.id_mog);
+    engine.act(room, "id_mog", "lower");
     expect(stepOf(room)).toBe("gun");
   });
 
-  it("shows nothing to someone whose head never came up", () => {
-    // Normally an empty chair pauses the night. Even if it did not, a look is never given away unseen.
+  it("skips empty calls, including later ones, but retains the last present participant", () => {
     const room = skipTo(begin(), "evil");
-    seat(room, "id_mog", false);
-    runOut(room);
-    expect(publicNight(room)).toMatchObject({ raised: 2, looking: true });
-    expect(view(room, "id_mog")).toEqual({ ...NOBODY, called: true });
+    for (const id of ["id_ass", "id_mog", "id_mer"]) engine.leave(room, id);
+    expect(publicNight(room)).toMatchObject({ step: "evil", looking: false });
+    engine.act(room, "id_mdr", "rise");
+    expect(view(room, "id_mdr")?.raised).toBe(true);
+    engine.leave(room, "id_mdr");
+    expect(stepOf(room)).toBe("percival");
+    engine.leave(room, "id_per");
+    expect(stepOf(room)).toBe("kin");
   });
 
-  it("still gets to dawn by itself, shows everyone their sight and hands over exactly once", () => {
-    const heard: string[] = [], seen: Record<string, Set<string>> = {};
-    changed.mockImplementation(room => {
-      const { step, looking } = publicNight(room)!;
-      heard.push(looking ? `${step}!` : step);
-      for (const [id, night] of Object.entries(views(room))) {
-        if (night?.lit.length) (seen[id] ??= new Set()).add(JSON.stringify({ flame: night.flame, lit: night.lit }));
-      }
-    });
+  it("cannot skip a disconnected player when someone else leaves permanently", () => {
     const room = begin();
-    const whole = PEEK_MS + BOW_MS + 4 * CALL_MS + TAKE_MS + 5 * LOOK_MS + DAWN_MS;
-    vi.advanceTimersByTime(whole - 1);
-    expect(finish).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(finish).toHaveBeenCalledTimes(1);
-    expect(finish).toHaveBeenCalledWith(room);
-    expect(heard).toEqual(["bow", "evil", "evil!", "gun", "gun!", "merlin", "merlin!", "percival", "percival!", "kin", "kin!", "dawn"]);
-    expect(Object.fromEntries(Object.entries(seen).map(([id, sights]) => [id, [...sights].map(sight => JSON.parse(sight))])))
-      .toEqual(Object.fromEntries(Object.entries(SIGHTS).map(([id, sight]) => [id, [sight]])));
+    for (const id of IDS.slice(2)) engine.act(room, id, "peek");
+    seat(room, "id_mer", false);
+    engine.pause(room);
+    engine.leave(room, "id_per");
+    expect(publicNight(room)).toMatchObject({ step: "peek", paused: true });
+    seat(room, "id_mer", true);
+    engine.resume(room);
+    expect(publicNight(room)).toMatchObject({ step: "peek", paused: false });
+    engine.act(room, "id_mer", "peek");
+    expect(stepOf(room)).toBe("bow");
+  });
 
+  it("hands over exactly once at dawn even when paused and resumed", () => {
+    const room = skipTo(begin(), "dawn");
+    vi.advanceTimersByTime(DAWN_MS - 1);
+    seat(room, "id_per", false);
+    engine.pause(room);
+    vi.advanceTimersByTime(HOUR);
+    expect(finish).not.toHaveBeenCalled();
+    seat(room, "id_per", true);
+    engine.resume(room);
+    vi.advanceTimersByTime(1);
+    expect(finish).toHaveBeenCalledWith(room);
     expect([room.night, room.timer, publicNight(room), view(room, "id_mer")]).toEqual([undefined, null, null, null]);
     vi.advanceTimersByTime(HOUR);
     expect(finish).toHaveBeenCalledTimes(1);
-    expect(heard).toHaveLength(12);
   });
 });
 
 describe("an empty chair", () => {
-  it("stops the clock until everyone is back, then lets the same call run out", () => {
+  it("resumes the same call after everyone is back", () => {
     const room = skipTo(begin(), "evil");
     engine.act(room, "id_ass", "rise");
     vi.advanceTimersByTime(4_000);
@@ -344,15 +352,14 @@ describe("an empty chair", () => {
 
     vi.advanceTimersByTime(HOUR);
     expect(stepOf(room)).toBe("evil");
-    expect(changed).not.toHaveBeenCalled();
     for (const id of ["id_mog", "id_ann"]) expect(engine.act(room, id, "rise")).toEqual({ accepted: false, changed: false });
 
     seat(room, "id_cat", true);
     engine.resume(room);
     expect(publicNight(room)).toMatchObject({ step: "evil", paused: false, raised: 1 });
-    vi.advanceTimersByTime(CALL_MS - 4_000 - 1);
+    vi.advanceTimersByTime(HOUR);
     expect(publicNight(room)!.looking).toBe(false);
-    vi.advanceTimersByTime(1);
+    for (const id of ["id_mog","id_mdr"]) engine.act(room, id, "rise");
     expect(publicNight(room)).toMatchObject({ raised: 3, looking: true });
   });
 
@@ -368,9 +375,9 @@ describe("an empty chair", () => {
     seat(room, "id_ann", true);
     engine.resume(room);
     expect(view(room, "id_mer")).toEqual({ called: true, raised: true, ...SIGHTS.id_mer });
-    vi.advanceTimersByTime(LOOK_MS - 2_000 - 1);
+    vi.advanceTimersByTime(HOUR);
     expect(stepOf(room)).toBe("merlin");
-    vi.advanceTimersByTime(1);
+    engine.act(room, "id_mer", "lower");
     expect(stepOf(room)).toBe("percival");
   });
 
@@ -387,7 +394,7 @@ describe("an empty chair", () => {
   });
 
   it("leaves a full table's clock alone", () => {
-    const room = skipTo(begin(), "merlin");
+    const room = skipTo(begin(), "dawn");
     const { deadline } = room.timer!;
     vi.advanceTimersByTime(1_000);
     for (const call of ["pause", "resume"] as const) {
@@ -401,10 +408,11 @@ describe("an empty chair", () => {
 describe("a saved night", () => {
   const rise = (room: RoomInternal, ...ids: string[]) => ids.forEach(id => engine.act(room, id, "rise"));
   const moments: [string, NightStep, number, (room: RoomInternal) => void][] = [
-    ["while heads are bowing", "bow", BOW_MS - 3_000, room => { engine.act(room, "id_mer", "bow"); vi.advanceTimersByTime(3_000); }],
-    ["during a call", "evil", CALL_MS - 3_000, room => { rise(room, "id_ass"); vi.advanceTimersByTime(3_000); }],
-    ["during the look", "merlin", LOOK_MS - 3_000, room => { rise(room, "id_mer", "id_ann"); vi.advanceTimersByTime(3_000); }],
-    ["while waiting for a friend", "merlin", LOOK_MS - 3_000, room => {
+    ["during dawn", "dawn", DAWN_MS - 1_000, () => { vi.advanceTimersByTime(1_000); }],
+    ["while heads are bowing", "bow", 0, room => { engine.act(room, "id_mer", "bow"); vi.advanceTimersByTime(3_000); }],
+    ["during a call", "evil", 0, room => { rise(room, "id_ass"); vi.advanceTimersByTime(3_000); }],
+    ["during the look", "merlin", 0, room => { rise(room, "id_mer", "id_ann"); vi.advanceTimersByTime(3_000); }],
+    ["while waiting for a friend", "merlin", 0, room => {
       rise(room, "id_mer", "id_ann");
       vi.advanceTimersByTime(3_000);
       seat(room, "id_cat", false);
@@ -427,9 +435,9 @@ describe("a saved night", () => {
     vi.advanceTimersByTime(HOUR);
     const room = table();
     for (const id of IDS) seat(room, id, false);
-    engine = new NightEngine({ finish, changed });
+    engine = new NightEngine({ finish });
     engine.fromSave(saved, room);
-    engine.resumeRestored(room, saved.remaining);
+    engine.resume(room);
     for (const id of IDS) {
       expect(publicNight(room)).toMatchObject({ step, paused: true });
       expect(room.timer).toBeNull();
@@ -438,12 +446,25 @@ describe("a saved night", () => {
       engine.resume(room);
     }
     expect({ table: publicNight(room), seats: views(room) }).toEqual(expected);
-    expect(room.timer!.deadline - Date.now()).toBe(remaining);
+    expect(room.timer ? room.timer.deadline - Date.now() : 0).toBe(remaining);
 
     skipTo(room, "dawn");
     expect(publicNight(room)!.restless).toBe(saved.restless.length);
     runOut(room);
     expect(finish.mock.calls).toEqual([[room]]);
+  });
+
+  it("restores old timed looks without reinstating their deadline", () => {
+    const before = skipTo(begin(), "merlin");
+    engine.act(before, "id_mer", "rise");
+    const room = table();
+    engine.fromSave({ ...engine.toSave(before)!, lowerIn: 500, remaining: 500 }, room);
+    engine.resume(room);
+    vi.advanceTimersByTime(HOUR);
+    expect(view(room, "id_mer")).toMatchObject({ raised: true, ...SIGHTS.id_mer });
+    expect(room.timer).toBeNull();
+    engine.act(room, "id_mer", "lower");
+    expect(stepOf(room)).toBe("percival");
   });
 
   it("is a copy that the running night cannot change", () => {
@@ -470,7 +491,9 @@ describe("a quick night", () => {
     expect(publicNight(room)).toMatchObject({ raised: IDS.length, looking: true });
     // Oberon looks up as well, into the dark.
     for (const id of IDS) expect(view(room, id)).toEqual({ called: true, raised: true, ...SIGHTS[id] ?? { lit: [], flame: null } });
-    vi.advanceTimersByTime(LOOK_MS);
+    vi.advanceTimersByTime(HOUR);
+    expect(stepOf(room)).toBe("together");
+    for (const id of IDS) engine.act(room, id, "lower");
     expect(stepOf(room)).toBe("dawn");
     vi.advanceTimersByTime(DAWN_MS);
     expect(finish).toHaveBeenCalledTimes(1);
@@ -496,7 +519,6 @@ describe("the room around the night", () => {
     engine.cancel(room);
     expect([room.night, room.timer, publicNight(room)]).toEqual([undefined, null, null]);
     vi.advanceTimersByTime(HOUR);
-    expect(changed).not.toHaveBeenCalled();
     expect(finish).not.toHaveBeenCalled();
     expect(engine.act(room, "id_per", "rise")).toEqual({ accepted: false, changed: false });
   });

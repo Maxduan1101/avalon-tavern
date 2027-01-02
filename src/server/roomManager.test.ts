@@ -597,6 +597,7 @@ describe("RoomManager", () => {
       phase: "missionResult", score: { success: failed ? 0 : 1, fail: failed ? 1 : 0 },
       history: expect.arrayContaining([expect.objectContaining({ type: "mission", quest: 4, fails, result: failed ? "fail" : "success" })]),
     });
+    expect(manager.getPublicState(roomCode).history.at(-1)).not.toHaveProperty("cards");
     manager.close();
   });
 

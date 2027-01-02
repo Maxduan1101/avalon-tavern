@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
+import { missionResultDuration, revealedAt } from "../shared/dealClock";
 import type { RoleKey, RoomPhase } from "../shared/game";
 import type { HouseRuleId } from "../shared/houseRules";
-import { CALL_MS, DAWN_MS, LOOK_MS, type NightStep } from "../shared/night";
+import { DAWN_MS, type NightStep } from "../shared/night";
 import { profile, type TableProfile } from "../shared/tableProfile";
 import type { JoinResult as Seat } from "./domain/roomContracts";
 import { parseRoomSnapshot, snapshotRoom, type RoomSnapshot } from "./infrastructure/roomSnapshot";
@@ -39,7 +40,7 @@ function sit(rules: TableProfile = standard) {
   const draw = (seat = the("assassin")) => m.drawGun(code, seat.playerId, seat.sessionToken);
   const shoot = (target: Seat, seat = the("assassin")) => m.chooseAssassinTarget(code, seat.playerId, seat.sessionToken, target.playerId);
 
-  /** Plays the night like a real table: everyone answers, and the clock is only needed to look. */
+  /** Every step waits for explicit answers except dawn. */
   function sleep(look: (step: NightStep) => void = () => {}): NightStep[] {
     const steps: NightStep[] = [];
     while (table().night && steps.length < 12) {
@@ -47,9 +48,11 @@ function sit(rules: TableProfile = standard) {
       steps.push(step);
       if (step === "peek" || step === "bow") seats.forEach(seat => act(seat, step));
       else {
-        if (step !== "dawn") seats.filter(seat => secret(seat).night!.called).forEach(seat => act(seat, "rise"));
+        const called = seats.filter(seat => secret(seat).night?.called);
+        called.forEach(seat => act(seat, "rise"));
         look(step);
-        vi.advanceTimersByTime(step === "dawn" ? DAWN_MS : LOOK_MS);
+        called.forEach(seat => act(seat, "lower"));
+        if (step === "dawn") vi.advanceTimersByTime(DAWN_MS);
       }
     }
     return steps;
@@ -153,14 +156,14 @@ describe("the opening night at the table", () => {
     expect(table().phase).toBe("team");
   });
 
-  it("tells the table whenever the clock moves the night on", () => {
-    const { table, code } = deal();
+  it("only notifies autonomously at dawn", () => {
+    const { table, code, sleep } = deal();
     const heard: (NightStep | RoomPhase)[] = [];
     changed.mockImplementation(() => heard.push(table().night?.step ?? table().phase));
     vi.advanceTimersByTime(HOUR);
-    expect(heard).toEqual([
-      "bow", "evil", "evil", "gun", "gun", "merlin", "merlin", "percival", "percival", "kin", "kin", "dawn", "team",
-    ]);
+    expect(heard).toEqual([]);
+    sleep();
+    expect(heard).toEqual(["team"]);
     expect(changed).toHaveBeenLastCalledWith(code);
   });
 
@@ -186,7 +189,7 @@ describe("the opening night at the table", () => {
     expect(table()).toMatchObject({ phase: "reveal", timer: null, night: { step: "evil", paused: true, raised: 0 } });
 
     rejoin(guests[2]);
-    expect(table()).toMatchObject({ timer: { deadline: Date.now() + CALL_MS - 4_000 }, night: { step: "evil", paused: false } });
+    expect(table()).toMatchObject({ timer: null, night: { step: "evil", paused: false } });
     expect(sleep().at(-1)).toBe("dawn");
     expect(table().phase).toBe("team");
   });
@@ -209,8 +212,10 @@ describe("the opening night at the table", () => {
       const { step } = table().night!;
       if (step === "peek" || step === "bow") seats.filter(seat => seat !== gone).forEach(seat => act(seat, step));
       else {
-        seats.filter(seat => seat !== gone && m.getPrivateState(code, seat.playerId).night?.called).forEach(seat => act(seat, "rise"));
-        vi.advanceTimersByTime(step === "dawn" ? DAWN_MS : LOOK_MS);
+        const called = seats.filter(seat => seat !== gone && m.getPrivateState(code, seat.playerId).night?.called);
+        called.forEach(seat => act(seat, "rise"));
+        called.forEach(seat => act(seat, "lower"));
+        if (step === "dawn") vi.advanceTimersByTime(DAWN_MS);
       }
     }
     expect(table().phase).toBe("team");
@@ -470,6 +475,89 @@ describe("the revolver", () => {
   });
 });
 
+describe("the room's win and loss tally", () => {
+  function evilFinale() {
+    const game = wake();
+    for (let i = 0; i < 3; i++) { game.quest(game.the("assassin")); if (i < 2) game.pause(); }
+    // No side-channel before the public faction reveal.
+    expect(game.table().players.every(player => !player.record)).toBe(true);
+    return game;
+  }
+
+  it.each(["merlin", "servant"] as const)("preserves the base win over recovery and counts a shot at %s only once", role => {
+    const game = evilFinale();
+    game.pause();
+    const tally = (earn: number) => {
+      for (const seat of game.table().players) {
+        const evil = ["assassin", "morgana"].includes(game.roleOf(seat.id));
+        expect(seat.record).toEqual(evil ? { wins: earn, losses: 0 } : { wins: 0, losses: 1 });
+      }
+    };
+    tally(1);
+    game.table().players[0].record!.wins = 100;
+    tally(1);
+    const saved = save(game);
+    reboot(saved);
+    game.rejoin(...game.seats);
+    tally(1);
+    game.shoot(game.the(role));
+    expect(() => game.shoot(game.the(role))).toThrow();
+    tally(role === "merlin" ? 2 : 1);
+    expect(saved.players.every(p => p.record!.wins <= 1)).toBe(true);
+    reboot(save(game));
+    game.rejoin(...game.seats);
+    tally(role === "merlin" ? 2 : 1);
+  });
+
+  it("carries personal scores across a new deal, but not to a replacement in the same chair", () => {
+    const game = evilFinale();
+    game.pause();
+    game.shoot(game.the("merlin"));
+    const old = game.table().players;
+    game.restart();
+    game.ready(...game.guests);
+    game.start();
+    game.sleep();
+    for (let i = 0; i < 3; i++) { game.quest(); game.pause(); }
+    expect(game.table().players.map(p => p.record)).toEqual(old.map(p => p.record));
+    game.shoot(game.the("servant"));
+    game.table().players.forEach((p, i) => {
+      const won = game.secret(game.seats[i]).side === "good";
+      expect(p.record).toEqual({ wins: old[i].record!.wins + Number(won), losses: old[i].record!.losses + Number(!won) });
+    });
+    game.restart();
+    const last = game.guests.at(-1)!;
+    const name = game.nameOf(last);
+    m.leaveRoom(game.code, last.playerId, last.sessionToken);
+    const next = m.createRoom(name);
+    expect(next.playerId).not.toBe(last.playerId);
+    expect(game.table().players.at(-1)?.record).toBeUndefined();
+    expect(game.table().players[0].record).toBeDefined();
+    m.dissolveRoom(game.code, game.host.playerId, game.host.sessionToken);
+    const host = m.createRoom(name);
+    expect(m.getPublicState(host.roomCode).players[0].record).toBeUndefined();
+  });
+
+  it.each([false,true])("awards a decided game if the host skips the shot, after reveal=%s", revealed => {
+    const game = evilFinale();
+    if (revealed) game.pause();
+    game.restart();
+    game.restart();
+    expect(game.table().players.filter(p => p.record?.wins === 1)).toHaveLength(2);
+    expect(game.table().players.filter(p => p.record?.losses === 1)).toHaveLength(4);
+  });
+
+  it("keeps a winning early shot to one win and an abandoned deal to none", () => {
+    const game = wake(chalk(["quickDraw"]));
+    game.restart();
+    expect(game.table().players.every(p => !p.record)).toBe(true);
+    game.ready(...game.guests);
+    game.start(); game.sleep(); game.draw(); game.shoot(game.the("merlin"));
+    expect(game.table().players.filter(p => p.record?.wins === 1)).toHaveLength(2);
+    expect(game.table().players.filter(p => p.record?.losses === 1)).toHaveLength(4);
+  });
+});
+
 describe("an ordinary room without a private table", () => {
   it("has neither a night nor a revolver", () => {
     const plain = new RoomManager([], undefined, { revealDurationMs: 5 });
@@ -600,8 +688,7 @@ describe("a server restart", () => {
       const { night, timer, phase } = save(game), { step, paused, looking } = table().night!;
       expect({ step: night!.plan[night!.index], paused: night!.frozen, looking: night!.lowerIn !== null }).toEqual({ step, paused, looking });
       expect(night!.kin).toEqual(game.room().kin);
-      // A paused night has no timer to save. It carries its own clock.
-      expect([phase, timer === null]).toEqual(["reveal", paused]);
+      expect([phase, timer === null]).toEqual(["reveal", paused || step !== "dawn"]);
       moments.push(`${step}${looking ? "!" : ""}${paused ? "?" : ""}`);
     };
     const checkBoth = () => { check(); m.disconnectPlayer(guest.playerId); check(); rejoin(guest); };
@@ -609,17 +696,20 @@ describe("a server restart", () => {
       checkBoth();
       const { step } = table().night!;
       if (step === "peek" || step === "bow") { seats.forEach(seat => act(seat, step)); continue; }
-      if (step !== "dawn") { seats.filter(seat => secret(seat).night!.called).forEach(seat => act(seat, "rise")); checkBoth(); }
-      vi.advanceTimersByTime(step === "dawn" ? DAWN_MS : LOOK_MS);
+      if (step === "dawn") vi.advanceTimersByTime(DAWN_MS);
+      else {
+        const called = seats.filter(seat => secret(seat).night!.called);
+        called.forEach(seat => act(seat, "rise"));
+        checkBoth();
+        called.forEach(seat => act(seat, "lower"));
+      }
     }
     expect(moments.join(" ")).toBe("peek peek? bow bow? evil evil? evil! evil!? gun gun? gun! gun!? merlin merlin? merlin! merlin!? " +
       "percival percival? percival! percival!? kin kin? kin! kin!? dawn dawn?");
   });
 
   // Regression: restoreRooms used to skip NightEngine.fromSave, so the night was gone after a restart.
-  // With a saved timer the match skipped to "team" and nobody was called; saved while paused there was
-  // no timer either, and the room stuck in "reveal" until the host restarted. The clock to continue from
-  // is night.remaining: recovery.remainingMs is 0 for a paused night.
+  // Both paused and active calls resume without installing a timeout.
   it.each(["running", "paused"])("brings back a %s night, parked until every seat is taken again", state => {
     const game = deal(), { seats, guests, act, table, rejoin, sleep, room, playing, secret } = game;
     for (const action of ["peek", "bow"] as const) seats.forEach(seat => act(seat, action));
@@ -635,7 +725,7 @@ describe("a server restart", () => {
       rejoin(seat);
     }
     expect(table().recovery).toBeUndefined();
-    expect(table()).toMatchObject({ night: { step: "evil", paused: false }, timer: { deadline: Date.now() + CALL_MS - 4_000 } });
+    expect(table()).toMatchObject({ night: { step: "evil", paused: false }, timer: null });
 
     const met: Record<string, string[]> = {};
     const steps = sleep(step => { if (step === "kin") for (const seat of playing("servant")) met[seat.playerId] = secret(seat).night!.lit; });
@@ -678,6 +768,77 @@ describe("a server restart", () => {
     expect(table().house).toEqual([]);
     expect(sleep()).toEqual(["peek", "bow", "evil", "gun", "merlin", "percival", "dawn"]);
     expect(() => draw()).toThrow("随时掏枪");
+  });
+});
+
+describe("anonymous mission cards", () => {
+  it("shuffles the tally exactly once, independent of submission order and the quest threshold", () => {
+    const game = wake(chalk(["secretBallot"], { sizes: [3, 3, 4, 3, 4], fails: [2, 1, 1, 1, 1] }));
+    const saboteur = game.the("assassin");
+    const crew = game.propose(saboteur);
+    game.vote(true);
+    const pending = save(game);
+    const play = (order: Seat[], draw: number) => {
+      m.close();
+      const random = vi.fn(() => draw);
+      m = new RoomManager([], changed, {}, { privateTable: true }, random);
+      m.restoreRooms([pending], Date.now());
+      game.rejoin(...game.seats);
+      for (const seat of order) {
+        expect(game.table().history.some(entry => entry.cards)).toBe(false);
+        m.submitMission(game.code, seat.playerId, seat.sessionToken, seat === saboteur);
+      }
+      expect(game.table().history[0]).not.toHaveProperty("voteDetails");
+      expect(game.table().history[1]).toMatchObject({ type: "mission", fails: 1, result: "success" });
+      const cards = game.table().history[1].cards;
+      for (const seat of game.seats) {
+        m.disconnectPlayer(seat.playerId);
+        game.rejoin(seat);
+        expect(game.table().history[1].cards).toEqual(cards);
+      }
+      expect(random).toHaveBeenCalledTimes(crew.length - 1);
+      return cards;
+    };
+    expect(play(crew, 0)).toEqual(["success", "success", "fail"]);
+    expect(play([...crew].reverse(), 0)).toEqual(["success", "success", "fail"]);
+    expect(play(crew, .99)).toEqual(["fail", "success", "success"]);
+  });
+
+  it("persists the draw, accepts pre-card saves and rejects inconsistent card counts", () => {
+    const game = wake();
+    game.quest(game.the("assassin"));
+    const saved = save(game);
+    const cards = saved.history[1].cards!;
+    expect([...cards].sort()).toEqual(["fail", "success"]);
+    reboot(saved);
+    game.rejoin(...game.seats);
+    expect(game.table().history[1].cards).toEqual(cards);
+    expect(game.table().timer?.durationMs).toBe(5);
+    game.pause();
+    expect(game.table().phase).toBe("team");
+    expect(game.table().history[1].cards).toEqual(cards);
+    saved.history[1].cards = ["fail"];
+    expect(() => parseRoomSnapshot(saved)).toThrow();
+    saved.history[1].cards = ["success", "success"];
+    expect(() => parseRoomSnapshot(saved)).toThrow();
+    delete saved.history[1].cards;
+    expect(parseRoomSnapshot(saved).history[1].cards).toBeUndefined();
+  });
+
+  it.each([2, 5, 10])("allows a full reveal and a pause for a team of %i", size => {
+    m.close();
+    m = new RoomManager([], changed, {}, { privateTable: true }, seeded(6));
+    const game = wake({ ...profile(10), kind: "custom", sizes: [size, 3, 4, 5, 5] });
+    game.quest();
+    const duration = game.table().timer!.durationMs;
+    expect(duration).toBe(missionResultDuration(size));
+    expect(duration).toBeGreaterThanOrEqual(8_000);
+    expect(duration - revealedAt(size)).toBeGreaterThanOrEqual(2_000);
+    expect(game.table().history.at(-1)?.cards).toEqual(Array(size).fill("success"));
+    vi.advanceTimersByTime(duration - 1);
+    expect(game.table().phase).toBe("missionResult");
+    vi.advanceTimersByTime(1);
+    expect(game.table().phase).toBe("team");
   });
 });
 

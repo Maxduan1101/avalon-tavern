@@ -17,7 +17,11 @@ const { SPAN, DISCS, GIRTH } = await tsImport("../../src/shared/floorPlan.ts", i
 const { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS } = await tsImport("../../src/shared/saloon.ts", import.meta.url);
 const { hasAnimalPack } = await tsImport("../../src/server/animalPack.ts", import.meta.url);
 const { AVATARS, HOUSE_AVATARS } = await tsImport("../../src/shared/tavern.ts", import.meta.url);
-const outfits = hasAnimalPack("dist") ? AVATARS : HOUSE_AVATARS;
+const animals = hasAnimalPack("public");
+assert.equal(hasAnimalPack("dist"), animals, "Rebuild the client and server after changing the animal pack");
+const outfits = animals ? AVATARS : HOUSE_AVATARS;
+// Network IDs predate the public names. Check the actual files, including both aliases.
+const animalNames = { pig: "pig", fox: "fox", dog: "dog", goat: "bull", rabbit: "rabbit", shark: "rhino" };
 const host = "127.0.0.1";
 const secret = () => randomBytes(24).toString("base64url");
 const code = secret();
@@ -239,7 +243,29 @@ async function checkSeats(peers) {
   for (const avatar of outfits.slice(HOUSE_AVATARS.length).reverse()) {
     await activate(host, preview.locator('[data-turn="-1"]'));
     await expect(preview).toHaveAttribute("data-look", avatar);
-    await expect(preview.locator(".guise-figure")).toHaveCSS("background-image", /\/assets\/animals\/\w+\.png/);
+    const path = `/assets/animals/${animalNames[avatar]}`;
+    const art = `url("${new URL(path + ".png", host.page.url()).href}")`;
+    await expect(preview.locator(".guise-figure")).toHaveCSS("background-image", art);
+    if (avatar === "shark") {
+      // A correct wardrobe preview does not guarantee the other players see the change.
+      const [model] = await Promise.all([
+        guest.page.waitForResponse(res => new URL(res.url()).pathname === path + ".glb"),
+        activate(host, preview.locator("[data-wear]")),
+      ]);
+      assert.ok(model.ok());
+      const bytes = await model.body();
+      assert.equal(bytes.toString("ascii", 0, 4), "glTF");
+      const gltf = JSON.parse(bytes.toString("utf8", 20, 20 + bytes.readUInt32LE(12)));
+      for (const { uri } of gltf.images) {
+        const url = new URL(uri, model.url()).href;
+        await expect.poll(() => guest.page.evaluate(url =>
+          performance.getEntriesByName(url).some(entry => entry.decodedBodySize > 0), url)).toBe(true);
+      }
+      // WebGL hides the flat portrait's background, but keeps its fallback URL.
+      await expect(seat(guest, host).locator(".animal-art")).toHaveAttribute("style", `--animal:url(${path}.png)`);
+      await act(host, "wardrobe");
+      await expect(preview).toHaveAttribute("data-look", avatar);
+    }
   }
   await activate(host, preview.locator('[data-turn="-1"]'));
   await expect(preview).toHaveAttribute("data-look", "blush");
@@ -311,12 +337,21 @@ async function strafe(peer, during, direction = -1) {
 
 async function checkHead(peer) {
   const menu = peer.page.locator("[data-neck=menu]");
+  const toggle = peer.page.locator("[data-neck=toggle]");
+  const reach = peer.page.locator("[data-neck=KeyW]");
+  await activate(peer, menu);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await activate(peer, toggle);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(reach).toBeDisabled();
   if (peer.mobile) {
-    await menu.tap();
     await peer.page.locator("[data-neck=Digit1]").tap();
     await expect.poll(() => peer.head?.wave ?? 0).toBeGreaterThan(0);
-    await menu.tap();
-  } else {
+  }
+  await activate(peer, toggle);
+  await expect(reach).toBeEnabled();
+  await activate(peer, menu);
+  if (!peer.mobile) {
     await peer.page.keyboard.down("w");
     try { await expect.poll(() => peer.head?.z ?? 0).toBeGreaterThan(0); }
     finally { await peer.page.keyboard.up("w"); }

@@ -1,18 +1,15 @@
 import { GESTURES, type Gesture, type TableGesture } from "../../shared/tavern";
 import { icon } from "../icons";
 
-const reactions: Record<Gesture, string> = { fart: "放屁", dice: "掷骰" };
 export function tavernControls(): string {
   return `<div class="inn-controls" data-render-key="tavern-controls" aria-label="酒馆互动">
-    <div class="inn-stick" data-stick role="group" aria-label="全向移动摇杆" title="拖动摇杆移动，推得越远跑得越快">
+    <div class="inn-stick" data-stick role="group" aria-label="全向移动摇杆" title="拖动摇杆移动，推得越远走得越快">
       <i aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3 19 13 29 16 19 19 16 29 13 19 3 16 13 13Z"/></svg></i>
     </div>
     <div class="inn-tricks">
-      <button data-move="dash" title="按 Shift 冲刺"><span></span>${icon("dash",22)}冲刺</button>
       <button data-move="jump" title="空格跳跃">${icon("jump",22)}跳跃</button>
       <button data-move="sit" title="按 R 回座">${icon("sit",22)}回座</button>
-      ${GESTURES.map(key => `<button data-gesture="${key}">${icon(key,22)}${reactions[key]}</button>`).join("")}
-      <button data-camera="follow" aria-pressed="false" title="跟随我的角色">${icon("focus",22)}跟随</button>
+      <button data-camera="follow" aria-pressed="false" title="切换全桌视角（F）">${icon("focus",22)}全桌</button>
     </div>
   </div>`;
 }

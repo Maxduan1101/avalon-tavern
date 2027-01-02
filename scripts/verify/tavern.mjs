@@ -15,6 +15,9 @@ import { tsImport } from "tsx/esm/api";
 
 const { SPAN, DISCS, GIRTH } = await tsImport("../../src/shared/floorPlan.ts", import.meta.url);
 const { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS } = await tsImport("../../src/shared/saloon.ts", import.meta.url);
+const { hasAnimalPack } = await tsImport("../../src/server/animalPack.ts", import.meta.url);
+const { AVATARS, HOUSE_AVATARS } = await tsImport("../../src/shared/tavern.ts", import.meta.url);
+const outfits = hasAnimalPack("dist") ? AVATARS : HOUSE_AVATARS;
 const host = "127.0.0.1";
 const secret = () => randomBytes(24).toString("base64url");
 const code = secret();
@@ -128,7 +131,9 @@ async function enter(browser, origin, index, avatar) {
   }));
   await page.route("**/*.woff2", paceFonts);
   await page.goto(origin);
-  await expect(page.locator("#access-form [data-avatar]")).toHaveCount(9);
+  const choices = page.locator("#access-form [data-avatar]");
+  await expect(choices).toHaveCount(outfits.length);
+  assert.deepEqual(await choices.evaluateAll(nodes => nodes.map(node => node.dataset.avatar)), outfits);
   await expect(page.locator("#access-form [data-avatar=penguin]")).toHaveAttribute("aria-pressed", "true");
   const choice = page.locator(`#access-form [data-avatar="${avatar}"]`);
   if (avatar === "penguin" || avatar === "snowcat") {

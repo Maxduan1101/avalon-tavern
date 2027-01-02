@@ -8,6 +8,7 @@
 | --- | --- |
 | `public/assets/tavern/heads9.webp`、`public/assets/tavern/looks9.webp` | 由本版的 Three.js 模型渲染。模型实现见 [src/client/three](src/client/three)，图集生成脚本见 [tavern-portraits.mjs](scripts/build/tavern-portraits.mjs)。 |
 | [浅绯模型](src/client/three/blush.ts)和[骨骼](src/client/three/blushRig.ts) | 改编自用户提供的 `Avalon-Rose-Rigged.zip`，Copyright (c) 2026 Avalon contributors，沿用 [MIT 许可](LICENSE)。 |
+| `public/assets/animals/` | 贡献者提供的《骗子酒馆》动物与左轮素材，经处理用于浏览器渲染。贡献者确认[清单](docs/media/assets.json)中 `tavern-animals-v6` 的 31 个文件可随本项目公开分发。这些文件不适用代码的 MIT 许可，其他用途请另行确认授权。 |
 | `ice-fumo.png` | CirnoNine9 在 [#1](https://github.com/Maxduan1101/avalon-tavern/pull/1) 中提交的独立头像。第三方角色权利范围见下文。 |
 | `public/assets/tavern/` 中的场景、桌面和座椅，`docs/screenshots/` 中的桌面浏览器和手机模拟截图 | 本改版的美术资源与演示截图，未随根目录代码许可单独授权。 |
 | `docs/media/rose.png` | 根据用户提供的半身参考图生成的蔷薇全身设定图。游戏中的蔷薇由 Three.js 建模并渲染。 |

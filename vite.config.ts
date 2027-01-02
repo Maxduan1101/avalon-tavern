@@ -12,7 +12,7 @@ const dropWoffFallbacks = {
   },
 };
 
-// A source checkout does not include the optional model and texture bundle.
+// Builds without the animal bundle still use the nine original outfits.
 process.env.VITE_ANIMAL_PACK = hasAnimalPack(fileURLToPath(new URL("./public", import.meta.url))) ? "1" : "0";
 process.env.VITE_PRIVATE_TABLE = "1";
 export default defineConfig({

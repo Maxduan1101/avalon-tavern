@@ -41,7 +41,7 @@ async function start(dir, port, adminPort) {
   return spawn(process.execPath, ["dist-server/server/index.js"], {
     cwd: dir, stdio: ["ignore", "pipe", "inherit"],
     env: {
-      HOST: host, PORT: String(port), APP_MODE: "lan", PRIVATE_TABLE: "1",
+      HOST: host, PORT: String(port), APP_MODE: "lan", TAVERN_ROOMS: "0", PRIVATE_TABLE: "1",
       ROOM_STORE_PATH: join(dir, "rooms.sqlite"), GAME_ACCESS_CODE: code,
       ADMIN_FILE: join(dir, "admin"), ADMIN_ORIGIN: "http://" + host + ":" + adminPort,
       ADMIN_PEERS: host, ADMIN_PORT: String(adminPort), VOICE_REQUIRED: "false",

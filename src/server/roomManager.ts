@@ -36,6 +36,7 @@ import { buildSpeechOrder, findNextLeaderIndex, nextOpenQuestIndex, resolveQuest
 
 export type { JoinResult, RemovedPlayer, SessionSyncResult } from "./domain/roomContracts";
 const PRIVATE_LOBBY_OFFLINE_MS=5*60_000;
+const MAX_STORED_ROOMS = 200; // RoomStore's SQLite row limit includes inactive modes.
 const VOTE_TIMER_MS = 30_000;
 const MISSION_TIMER_MS = 30_000;
 const SPEECH_TIMER_MS = 60_000;
@@ -56,6 +57,8 @@ export interface RoomTimingOptions {
 
 export interface RoomLimits {
   privateTable?: boolean;
+  /** Give each private tavern its own invitation code instead of sharing the fixed table. */
+  tavernRooms?: boolean;
   maxRooms?: number;
   offlineTtlMs?: number;
   resultTtlMs?: number;
@@ -70,6 +73,8 @@ function secureRandom(): number {
 
 export class RoomManager {
   private rooms = new Map<string, RoomInternal>();
+  // Switching modes leaves the other mode's SQLite rows intact and unreachable.
+  private inactiveCodes = new Set<string>();
   private playerToRoom = new Map<string, string>();
   private storageFailed = false;
   private privateLobbyTimers = new Map<string,NodeJS.Timeout>();
@@ -93,6 +98,21 @@ export class RoomManager {
     private readonly limits: RoomLimits = {},
     private readonly random: RandomSource = secureRandom,
   ) {}
+
+  private get fixedTable(): boolean {
+    return !!this.limits.privateTable && !this.limits.tavernRooms;
+  }
+
+  private get roomCapacity(): number {
+    return Math.min(this.limits.maxRooms ?? MAX_STORED_ROOMS, MAX_STORED_ROOMS - this.inactiveCodes.size);
+  }
+
+  private expired(now: number, idleSince: number | null, completedAt: number | null): boolean {
+    return !this.fixedTable && (
+      (idleSince !== null && now - idleSince >= (this.limits.offlineTtlMs ?? 10 * 60_000)) ||
+      (completedAt !== null && now - completedAt >= (this.limits.resultTtlMs ?? 30 * 60_000))
+    );
+  }
 
   assertHealthy(): void {
     if (this.storageFailed) throw new GameError("STORAGE_UNAVAILABLE", "对局保存不可用，服务已暂停，请联系房主或管理员。");
@@ -121,12 +141,19 @@ export class RoomManager {
   }
 
   restoreRooms(snapshots: RoomSnapshot[], checkpointAt: number): string[] {
-    if (this.rooms.size || snapshots.length > (this.limits.maxRooms ?? 200)) throw new Error("Invalid recovery state.");
+    if (this.rooms.size || this.inactiveCodes.size || snapshots.length > MAX_STORED_ROOMS) throw new Error("Invalid recovery state.");
+    for (const snapshot of snapshots) {
+      const sameMode = this.limits.privateTable
+        ? snapshot.tableRules && (snapshot.code === TABLE_CODE) === this.fixedTable
+        : !snapshot.tableRules;
+      if (!sameMode) this.inactiveCodes.add(snapshot.code);
+    }
+    if (snapshots.length - this.inactiveCodes.size > this.roomCapacity) throw new Error("Invalid recovery state.");
     const expired: string[] = [];
     const now = Date.now();
     for (const snapshot of snapshots) {
-      const offlineSince = snapshot.idleSince ?? checkpointAt;
-      if (!this.limits.privateTable && (now - offlineSince >= (this.limits.offlineTtlMs ?? 600000) || (snapshot.completedAt !== null && now - snapshot.completedAt >= (this.limits.resultTtlMs ?? 1800000)))) {
+      if (this.inactiveCodes.has(snapshot.code)) continue;
+      if (this.expired(now, snapshot.idleSince ?? checkpointAt, snapshot.completedAt)) {
         expired.push(snapshot.code);
         continue;
       }
@@ -185,10 +212,10 @@ export class RoomManager {
 
   createRoom(name: string, targetPlayerCount = 5, avatar?: Avatar): JoinResult {
     this.assertHealthy();
-    if (this.limits.privateTable && this.rooms.has(TABLE_CODE)) return this.joinRoom(TABLE_CODE, name, avatar);
-    if (this.rooms.size >= (this.limits.maxRooms ?? 200)) throw new Error("当前房间已达上限，请稍后再试。");
+    if (this.fixedTable && this.rooms.has(TABLE_CODE)) return this.joinRoom(TABLE_CODE, name, avatar);
+    if (this.rooms.size >= this.roomCapacity) throw new Error("当前房间已达上限，请稍后再试。");
     const normalizedTargetPlayerCount = this.normalizePlayerCount(targetPlayerCount);
-    const code = this.limits.privateTable ? TABLE_CODE : this.uniqueRoomCode();
+    const code = this.fixedTable ? TABLE_CODE : this.uniqueRoomCode();
     const player = this.createPlayer(name, true, false, 0, avatar);
     const room: RoomInternal = {
       phaseId: `phase_${randomBytes(16).toString("hex")}`,
@@ -427,13 +454,13 @@ export class RoomManager {
   }
 
   cleanupExpiredRooms(now = Date.now()): { code: string; playerIds: string[] }[] {
-    if (this.storageFailed || this.limits.privateTable) return [];
+    if (this.storageFailed) return [];
     const expired: { code: string; playerIds: string[] }[] = [];
     for (const room of this.rooms.values()) {
-      const offline = room.idleSince !== null && now - room.idleSince >= (this.limits.offlineTtlMs ?? 10 * 60_000);
-      const completed = room.completedAt !== null && now - room.completedAt >= (this.limits.resultTtlMs ?? 30 * 60_000);
-      if (!offline && !completed) continue;
+      if (!this.expired(now, room.idleSince, room.completedAt)) continue;
       expired.push({ code: room.code, playerIds: room.players.map(player => player.id) });
+      this.clearPrivateLobbyExpiry(room.code);
+      this.nightEngine.cancel(room);
       this.recovery.cancel(room);
       this.clearTimer(room);
       this.clearAISimulation(room);
@@ -521,6 +548,7 @@ export class RoomManager {
     this.assertHost(room, hostId);
     this.clearPrivateLobbyExpiry(room.code);
     const players = room.players.map((player) => ({ id: player.id, name: player.name }));
+    this.nightEngine.cancel(room);
     this.recovery.cancel(room);
     room.players.forEach(player => this.playerToRoom.delete(player.id));
     this.clearTimer(room);
@@ -840,7 +868,7 @@ export class RoomManager {
 
     // AI seats cannot host, so a lobby without any human player is closed.
     if (!room.players.some((candidate) => !candidate.isAI)) {
-      if(automatic&&room.tableRules&&room.players.length===0){
+      if(automatic&&this.fixedTable&&room.tableRules&&room.players.length===0){
         // The automatic timeout frees every seat, not the private table's saved per-size settings.
         room.hostId="";room.leaderIndex=0;room.idleSince=null;return room.code;
       }
@@ -855,7 +883,8 @@ export class RoomManager {
 
     if (room.hostId === playerId) {
       const clockwise = room.players.map((_, offset) => room.players[(index + offset) % room.players.length]);
-      const nextHost = (automatic?clockwise.find(p=>p.connected&&!p.isAI):undefined)??clockwise.find((candidate) => !candidate.isAI)!;
+      const online = automatic || this.limits.tavernRooms ? clockwise.find(p => p.connected && !p.isAI) : undefined;
+      const nextHost = online ?? clockwise.find(p => !p.isAI)!;
       nextHost.isHost = true;
       room.hostId = nextHost.id;
     }
@@ -1161,7 +1190,7 @@ export class RoomManager {
   private uniqueRoomCode(): string {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       const code = randomBytes(4).toString("hex").slice(0, this.limits.codeLength ?? 5).toUpperCase();
-      if (!this.rooms.has(code)) return code;
+      if (code !== TABLE_CODE && !this.rooms.has(code) && !this.inactiveCodes.has(code)) return code;
     }
     throw new Error("无法创建房间，请重试。");
   }

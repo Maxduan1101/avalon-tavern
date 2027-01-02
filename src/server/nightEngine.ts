@@ -87,13 +87,8 @@ export function notesRevealed(room: RoomInternal, playerId: string): boolean {
     (index < night.index || (index === night.index && night.lookUntil !== null)));
 }
 
-/**
- * Drives the opening night of one table. Only the room manager changes the
- * room; this class owns the clocks and schedules the wake-ups.
- */
+/** The engine is shared. Each table owns its own reveal clock in room.timer. */
 export class NightEngine {
-  private timer?: NodeJS.Timeout;
-
   constructor(private readonly hooks: NightHooks) {}
 
   begin(room: RoomInternal, random: () => number): void {
@@ -105,23 +100,25 @@ export class NightEngine {
     this.arm(room, NIGHT_ACTION_MS[room.night.plan[0]]);
   }
 
-  private clear(): void { clearTimeout(this.timer); this.timer = undefined; }
+  private clear(room: RoomInternal): void {
+    if (room.timer?.kind !== "reveal") return;
+    clearTimeout(room.timer.timeout);
+    room.timer = null;
+  }
 
   private arm(room: RoomInternal, ms: number): void {
-    this.clear();
+    this.clear(room);
     const night = room.night;
     if (!night) return;
     const wait = Math.max(0, ms);
     night.dueAt = Date.now() + wait;
     const durationMs = Math.max(1, Math.round(wait));
     const timeout = setTimeout(() => {
-      if (room.night?.turn !== turn || this.timer !== timeout) return;
-      this.timer = undefined;
+      if (room.night?.turn !== turn || room.timer?.timeout !== timeout) return;
       this.expire(room);
     }, wait);
     timeout.unref?.();
     const turn = night.turn;
-    this.timer = timeout;
     room.timer = { kind: "reveal", label: STEP_LABEL[night.plan[night.index]], deadline: night.dueAt, durationMs, timeout };
   }
 
@@ -147,9 +144,8 @@ export class NightEngine {
   }
 
   private finish(room: RoomInternal): void {
-    this.clear();
+    this.clear(room);
     room.night = undefined;
-    room.timer = null;
     this.hooks.finish(room);
   }
 
@@ -196,7 +192,6 @@ export class NightEngine {
       const called = calledOn(room, step).filter(candidate => candidate.connected);
       if (called.every(candidate => night.raised.includes(candidate.id))) {
         night.turn += 1;
-        this.clear();
         this.look(room);
       }
       return { accepted: true, changed: true };
@@ -225,8 +220,7 @@ export class NightEngine {
       look: night.lookUntil !== null ? Math.max(0, night.lookUntil - now) : null,
     };
     night.turn += 1;
-    room.timer = null;
-    this.clear();
+    this.clear(room);
   }
 
   /** Unfreeze once every seat is back. Safe to call on every reconnect. */
@@ -253,8 +247,7 @@ export class NightEngine {
     // A restored match starts with every seat offline, so the clock parks until everyone is back.
     night.frozen = { wait: Math.max(0, remainingMs), look: night.lookUntil !== null ? Math.max(0, remainingMs) : null };
     night.turn += 1;
-    room.timer = null;
-    this.clear();
+    this.clear(room);
     this.resume(room);
   }
 
@@ -275,7 +268,6 @@ export class NightEngine {
       const called = calledOn(room, step).filter(player => player.connected);
       if (called.length && called.every(candidate => night.raised.includes(candidate.id))) {
         night.turn += 1;
-        this.clear();
         this.look(room);
       }
     } else {
@@ -290,9 +282,8 @@ export class NightEngine {
   }
 
   cancel(room: RoomInternal): void {
-    this.clear();
+    this.clear(room);
     room.night = undefined;
-    if (room.timer?.kind === "reveal") room.timer = null;
   }
 
   view(room: RoomInternal, playerId: string): PrivateNight | null { return privateNight(room, playerId); }

@@ -135,6 +135,46 @@ it("resumes role reveal with its remaining time only after recovery ends", async
   expect(append.mock.calls[0][0].innerHTML).toContain("4 秒");
 });
 
+describe("Tavern room entrance", () => {
+  const roomKey = "avalon-room-session";
+  const session = { ...identity, roomCode: "CAFE1234" };
+
+  beforeEach(() => {
+    vi.stubEnv("VITE_PRIVATE_TABLE", "1");
+    Object.defineProperty(document, "documentElement", { value: { dataset: { tavernRooms: "1" } } });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("shows an empty hall without allocating a seat or reusing a single-table session", async () => {
+    await import("./main");
+    handlers.get("connect")!();
+    expect(app.innerHTML).toContain('class="tavern-foyer"');
+    expect(app.innerHTML).toContain('data-action="create"');
+    expect(app.innerHTML).toContain('data-action="join"');
+    expect(app.innerHTML).not.toContain("access-code");
+    expect(socket.emit.mock.calls.some(([event]) => event.startsWith("room:"))).toBe(false);
+  });
+
+  it("prefills an invitation without connecting to a previous room", async () => {
+    storage.set(roomKey, JSON.stringify(session));
+    window.location.search = "?room=babe4567";
+    await import("./main");
+    handlers.get("connect")!();
+    expect(app.innerHTML).toMatch(/id="roomInput"[^>]*value="BABE4567"/);
+    expect(socket.emit.mock.calls.some(([event]) => event.startsWith("room:"))).toBe(false);
+    expect(storage.get(roomKey)).toBe(JSON.stringify(session));
+  });
+
+  it("rejoins on refresh and offers the current room code in the lobby", async () => {
+    storage.set(roomKey, JSON.stringify(session));
+    await import("./main");
+    handlers.get("connect")!();
+    expect(socket.emit.mock.calls.find(([event]) => event === "room:rejoin")?.[1]).toMatchObject({ roomCode: session.roomCode });
+    handlers.get("room:state")!({ ...roomState(), roomCode: session.roomCode, tableRules: profile(5) });
+    expect(app.innerHTML).toContain('data-room-code="CAFE1234"');
+  });
+});
+
 describe("Client session recovery", () => {
   it("keeps a valid identity after a recoverable rejoin error and re-enables unchanged controls once sync confirms it", async () => {
     await import("./main"); handlers.get("room:state")!(roomState());

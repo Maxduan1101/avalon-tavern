@@ -48,10 +48,7 @@ export function createAccessGate(passcode: string, now: () => number = Date.now,
       return;
     }
     failures.delete(ip);
-    const token = `${crypto.randomBytes(16).toString("base64url")}.${time + SESSION_MS}`;
-    res.cookie(COOKIE_NAME, `${token}.${sign(token)}`, {
-      httpOnly: true, sameSite: "strict", secure: policy.secure?.(req) ?? req.secure, path: "/", maxAge: SESSION_MS,
-    });
+    issueCookie(req, res);
     res.json({ ok: true });
   });
   router.use((_req, res) => res.status(405).json({ ok: false, error: "不支持的请求。" }));
@@ -59,6 +56,22 @@ export function createAccessGate(passcode: string, now: () => number = Date.now,
     res.status(400).json({ ok: false, error: "暗号格式不正确。" });
   };
   router.use(errors);
+
+  function issueCookie(req: Request, res: express.Response) {
+    const token = `${crypto.randomBytes(16).toString("base64url")}.${now() + SESSION_MS}`;
+    res.cookie(COOKIE_NAME, `${token}.${sign(token)}`, {
+      httpOnly: true, sameSite: "strict", secure: policy.secure?.(req) ?? req.secure, path: "/", maxAge: SESSION_MS,
+    });
+  }
+
+  // An unseated visitor gets an independent command-receipt identity.
+  // A refresh must not rotate the cookie while a join is in flight.
+  const admitGuest: RequestHandler = (req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    res.vary("Cookie");
+    if (!hasAccess(req)) issueCookie(req, res);
+    next();
+  };
 
   function sign(value: string): string {
     return crypto.createHmac("sha256", secret).update(value).digest("base64url");
@@ -125,7 +138,7 @@ export function createAccessGate(passcode: string, now: () => number = Date.now,
     });
   }
 
-  return { router, hasAccess, protectPages, protectSockets };
+  return { router, hasAccess, protectPages, protectSockets, admitGuest };
 }
 
 function digest(value: string): Buffer {

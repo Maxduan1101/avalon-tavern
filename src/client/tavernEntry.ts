@@ -112,3 +112,42 @@ export function tavernEntry(name: string, gate: boolean, rejoin = false): string
     </section>
   </div>`;
 }
+
+/** No seat or placeholder room is allocated while looking around the hall. */
+export function tavernFoyer(draft: { name: string; roomCode: string }, dressing: boolean, flat: boolean, rejoining: boolean) {
+  const avatar = savedAvatar();
+  return `<main class="tavern-foyer" data-render-key="foyer" ${flat ? "data-flat" : ""}>
+    <div class="inn-world" data-render-key="foyer-scene" aria-hidden="true"></div>
+    <header class="foyer-title">
+      <h1>阿瓦隆酒馆</h1>
+      <p>AVALON TAVERN</p>
+    </header>
+    <div class="foyer-dock">
+      ${rejoining ? '<button class="inn-enter" data-action="rejoin">回到座位</button>' : `
+        <div class="foyer-caption">${icon("users", 16)} 好友圆桌 · 5–10 人</div>
+        <form id="seat-form" class="foyer-form">
+          <button type="submit" hidden></button>
+          <div class="foyer-profile">
+            <button type="button" data-action="wardrobe" aria-label="换造型" title="换造型">
+              ${seatPortraitMarkup(0, "", avatar)}<span>${icon("shirt", 14)}</span>
+            </button>
+            <div class="inn-field">
+              <input id="nameInput" aria-label="你的昵称" value="${escapeHtml(draft.name)}" placeholder="你的昵称" maxlength="16" autocomplete="nickname" required>
+              <button title="随机昵称" aria-label="随机昵称" type="button" data-random-name>${icon("dice", 19)}</button>
+            </div>
+          </div>
+          <div class="inn-field foyer-code">
+            <input id="roomInput" aria-label="房间码" placeholder="输入房间码" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" value="${escapeHtml(draft.roomCode)}">
+            <button type="button" data-action="join">加入${icon("right", 16)}</button>
+          </div>
+          <button type="button" class="inn-enter" data-action="create">${icon("plus",19)}创建房间</button>
+        </form>`}
+    </div>
+  </main>
+  ${dressing ? `<div class="modal-overlay" data-action="close-modal">
+    <section class="modal-content inn-wardrobe" data-modal-panel>
+      <div class="modal-header"><h2>换个造型</h2><button class="modal-close" data-action="close-modal">${icon("close")}</button></div>
+      <div class="modal-body">${avatarPicker(avatar)}</div>
+    </section>
+  </div>` : ""}`;
+}

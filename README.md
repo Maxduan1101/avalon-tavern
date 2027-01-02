@@ -1,16 +1,30 @@
 # 阿瓦隆酒馆 · Avalon Tavern
 
-**5–10 人围坐一桌，手机和电脑打开浏览器就能玩。** 一个人开服，朋友用链接和入场暗号加入。
+**每桌 5–10 人，手机、电脑和安卓客户端可以同桌玩。** 打开游戏，先在空酒馆里看看。点「创建房间」独立开一桌，或在底部输入朋友的 8 位房间码。
+
+[下载安卓 APK](https://github.com/Maxduan1101/avalon-tavern/releases/latest/download/Avalon-Tavern.apk) · [发行说明与校验值](https://github.com/Maxduan1101/avalon-tavern/releases) · [安卓使用说明](#安卓客户端)
 
 酒馆里只有你们的主桌亮着一盏暖灯，周围八张空桌隐在暗处。等朋友时可以去吧台调一杯，端回桌边。开局后，跟着渡鸦酒保的提示看牌、低头、抬头，记住烛火照亮了谁。
 
-![七位玩家在 3D 酒馆里围桌等候开局](docs/screenshots/table.jpg)
+![空酒馆入口，底部可以换造型、改昵称、加入或创建房间](docs/screenshots/foyer.jpg)
 
 [快速启动](#快速启动) · [邀请朋友](#邀请朋友) · [房规](#房规) · [操作](#操作) · [部署](#部署) · [升级](#从旧版升级) · [开发与测试](#开发与测试) · [更新记录](CHANGELOG.md)
 
 | [雨夜酒馆全景](docs/screenshots/hall.jpg) | [在吧台调酒](docs/screenshots/bar.jpg) |
 | --- | --- |
 | ![主桌、散桌和长吧台](docs/screenshots/hall.jpg) | ![从酒柜选瓶，往杯里倒入湖水蓝酿](docs/screenshots/bar.jpg) |
+
+## 安卓客户端
+
+<img src="docs/screenshots/foyer-phone.jpg" alt="安卓和手机浏览器共用的空酒馆入口，手机浏览器模拟截图" align="right" width="176">
+
+1. 从 [GitHub Releases](https://github.com/Maxduan1101/avalon-tavern/releases) 下载 `Avalon-Tavern.apk`。需要 Android 8.0 或更高版本和可用的 Android System WebView。
+2. 安装后联网打开。点头像换造型，修改昵称，然后建房或输入房间码。想用朋友自建的服务器，可以在首页按系统返回键，选择「更换服务器」。加载失败时也可切换。
+3. 输入可信的 HTTPS 服务地址，可含端口。所有玩家要连接同一台服务器。请向房主确认地址，尤其是更换服务器或原地址到期时。
+
+客户端只申请联网权限，通过系统 WebView 加载线上游戏。更新游戏内容通常只需刷新页面。安卓客户端与手机浏览器各自保存座位，断线时请用刚才的客户端重连。iPhone 和电脑直接用浏览器打开朋友的邀请链接。
+
+<br clear="right">
 
 ## 快速启动
 
@@ -29,21 +43,20 @@ npm run setup
 npm run dev
 ```
 
-1. 打开 [本机游戏页](http://127.0.0.1:3000)，选择造型并填写昵称。
-2. 用文本编辑器打开项目根目录的 `.env`，复制 `GAME_ACCESS_CODE=` 后面的值作为入场暗号。macOS 访达里按 `⌘ ⇧ .` 可显示隐藏文件。
-3. 第一位入座的玩家成为房主。一个人可以先试造型、逛酒馆和调酒，正式开局需要 5–10 名玩家。
+1. 打开 [本机游戏页](http://127.0.0.1:3000)。默认显示空酒馆，可拖动画面环视，浏览时不占座。
+2. 在底部点头像换造型，保留随机昵称或自己输入。点「创建房间」后你会成为房主。一个人也能进房逛酒馆、试调酒。
+3. 在准备界面选择人数，点「配置」设置规则。其他人点「准备」，人齐后由房主开局。
 
-`npm run setup` 只补齐缺失的配置文件，重复执行会保留已有口令。停止服务按 `Ctrl+C`。
+`npm run setup` 只补齐缺失的配置文件，重复执行会保留已有设置。停止服务按 `Ctrl+C`。已有服务器如果仍显示入场暗号，请看[升级步骤](#从旧版升级)。
 
 ## 邀请朋友
 
-默认仅开服电脑可以访问。想让手机或其他电脑一起玩，请让大家连到同一个可信的 Wi-Fi。
+- **同一个服务**　建房后点右上角的房间码，复制 8 位码或邀请链接。朋友打开链接会自动填好房间码，确认昵称后点「加入」。手输时大小写都可以。房间码仅发给想邀请的人。
+- **同一局域网**　自己开服时默认仅本机可访问。让大家连到同一可信 Wi-Fi，停服后把 `.env` 里的 `HOST=127.0.0.1` 改为 `HOST=0.0.0.0`，重启后用浏览器打开局域网邀请链接。安卓安装包只接受 HTTPS。
+- **换一桌**　离开房间后会回到空酒馆，可以重新建房或输入另一个码。每桌有独立的房主、配置、入夜进度和结算，场景中的散桌为陈设。
+- **测试多人**　请用独立浏览器或用户配置。普通标签页共享登录信息。当前没有 AI 补位和内置语音，可以另开群通话。
 
-1. 停止服务，在 `.env` 中把 `HOST=127.0.0.1` 改成 `HOST=0.0.0.0`，保存并重启。
-2. 从终端的 `LAN` 地址或游戏内「玩家 → 邀请好友」复制局域网链接。把链接和入场暗号私下发给朋友，管理口令仅自己保留。
-3. 房主选择人数，在「配置」里确定规则。其他人点「准备」，全员到齐后由房主开局。
-
-同一台电脑模拟多位玩家时，请用不同的浏览器或独立用户配置。普通标签页会共享登录信息。本版一次只开一桌，不含 AI 补位和内置语音，大家可以另开群通话。
+![七位玩家在 3D 酒馆里围桌等候开局](docs/screenshots/table.jpg)
 
 ## 房规
 
@@ -87,7 +100,7 @@ npm run dev
 | 自定义牌局没有刺客和梅林 | 达到胜利条件后直接结算。 |
 | 下一局 | 在线的非房主都点「准备下一局」后，大家回到大厅。房主也可以直接点「返回房间」。回到大厅后重新准备，由房主开局发牌。 |
 
-大厅离线满 5 分钟会腾出座位。对局中系统保留座位和已提交的选择，提醒时间结束不会替玩家出牌。断线后请用原设备和原浏览器重新打开页面。
+房间内等待开局时离线满 5 分钟会腾出座位。对局中系统保留座位和已提交的选择，提醒时间结束不会替玩家出牌。房间码模式下整桌掉线约 10 分钟或停留在结算页约 30 分钟后，服务器会回收房间。断线后请用原设备和原浏览器重新打开页面。
 
 ## 操作
 
@@ -137,16 +150,23 @@ npm start
 
 - **运行方式**　一个常驻 Node.js 进程同时提供网页和 Socket.IO 连接。SQLite 数据保存在 `data/`，更新程序时请保留该目录和口令文件。只托管静态网页无法进行多人对局。
 - **慢网络**　构建版会生成 Brotli 和 gzip 资源。浏览器在本地渲染酒馆、角色和镜头，计算移动并播放音效。房间同步位置、动作和局面变化。身份、选票和胜负由服务端判定。
-- **管理**　默认在开服电脑打开 [管理页](http://127.0.0.1:3001/admin)，口令见 `.env.admin`。管理页可以查看人数和开关桌。不要公开管理端口、配置文件或存档。
+- **管理**　默认在开服电脑打开 [管理页](http://127.0.0.1:3001/admin)，口令见 `.env.admin`。管理页汇总各桌人数。任何一桌仍在游戏时，管理页会阻止关闭全服入口。不要公开管理端口、配置文件或存档。
 - **公网**　默认配置面向本机和可信局域网。公网部署需额外配置 HTTPS、WebSocket 反向代理、可信代理地址、回源校验与独立管理通道。详见 [服务配置](src/server/config.ts)、[启动检查](src/server/index.ts) 和 [管理端校验](src/server/privateOps.ts)。请勿直接将开发服务器或默认局域网配置暴露到互联网。
 
 ### 从旧版升级
 
-本次联机协议从 v2 升至 v3，网页和服务端需要一起更新。建议在一局结束后操作。
+网页和服务端需要一起更新。当前使用联机协议 v3。建议在一局结束后操作。
+
+| `.env` 设置 | 进入方式 |
+| --- | --- |
+| `PRIVATE_TABLE=1` 且 `TAVERN_ROOMS=1` | 新安装的默认模式。任何能访问服务的人都能进空酒馆和创建房间，凭独立房间码加入已有桌。 |
+| `PRIVATE_TABLE=1`，未设置 `TAVERN_ROOMS` 或设为 `0` | 保留旧版固定单桌和入场暗号。 |
+
+旧配置不会自动开放访问。多桌与旧固定桌存档相互隔离。两种模式都需要保留 `GAME_ACCESS_CODE` 及独立管理凭据，房间码模式下无需把它们发给玩家。
 
 1. 停止服务，备份 `.env`、`.env.admin` 和整个 `data/` 目录。如果使用了自定义数据库路径，也请备份对应文件。
 2. 使用 Git 安装的用户在干净的 `main` 分支运行 `git pull --ff-only origin main`。使用 ZIP 的用户解压到新目录，再把上述配置与数据复制回来。
-3. 在项目根目录运行 `npm ci`、`npm run setup`、`npm run build` 和 `npm start`。本地开发仍可用 `npm run dev`。
+3. 从单桌切换时，在 `.env` 中新增或修改 `TAVERN_ROOMS=1`。在项目根目录运行 `npm ci`、`npm run setup`、`npm run build` 和 `npm start`。本地开发仍可用 `npm run dev`。
 4. 用原网址重连。旧页面检测到版本不一致会自动刷新。如果一直刷新，请检查代理缓存和前后端版本。旧存档没有桌规时按全部关闭处理，请房主在下一局前核对。
 
 ### 常见问题
@@ -179,13 +199,31 @@ npm test
 npm run build
 npm run test:table
 npm run test:lobby
+node scripts/verify/rooms.mjs
 ```
 
-后两项使用临时数据库。仅验证五人局可运行 `npm run test:table -- 5`。安装 Chrome 或 Playwright Chromium 后，还可以运行以下脚本。
+最后三项使用临时数据库。双桌脚本会连接十个客户端，验证空酒馆不占座、五人各开一桌、断线回座和跨桌隔离。仅验证五人局可运行 `npm run test:table -- 5`。安装 Chrome 或 Playwright Chromium 后，还可以运行以下脚本。
 
 - `node scripts/verify/tavern.mjs` 用五个浏览器会话检查换装、触屏、动作、镜头、调酒饮用、入夜、车队撤销、任务与平面视图。
 - `node scripts/verify/traffic.mjs` 测量首次入座、刷新、静置和走动产生的通信量。
 - `node scripts/build/tavern-portraits.mjs` 从 3D 模型重新渲染头像图集，会更新 `heads16.webp`。[琪露诺 Fumo](public/assets/tavern/ice-fumo.png) 和[初音未来](public/assets/tavern/twin-miku.png) 各自使用独立 PNG，需单独维护。
+
+### 自行构建 APK
+
+[安卓源码](android) 使用 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0。安装 `zip` 并设置 `ANDROID_HOME`，在仓库外准备独立签名目录。以下为首次构建示例，替换最后一行的服务地址。
+
+```sh
+umask 077
+out="$HOME/avalon-android"
+mkdir -p "$out/signing"
+openssl rand -hex 32 > "$out/signing/password"
+keytool -genkeypair -storetype PKCS12 -alias tavern -keyalg RSA -keysize 3072 \
+  -keystore "$out/signing/release.p12" -storepass:file "$out/signing/password" \
+  -validity 10000 -dname "CN=Avalon Tavern"
+bash android/build.sh https://your-game.example "$out"
+```
+
+妥善备份整个 `signing/`，不要公开。后续打包复用原密钥并提高清单中的 `versionCode`，只需再执行最后一行。不同签名的安装包不能相互覆盖升级。
 
 欢迎提交 Issue 和 Pull Request。报告联机问题时请附浏览器、设备、人数、当前阶段和复现步骤，隐去口令、身份信息与真实玩家数据。
 

@@ -289,6 +289,28 @@ export class World {
 
   // ------------------------------------------------------------------ binding
 
+  // Before joining, orbit the unoccupied table without a simulated player or network events.
+  private foyerAngle = -.49;
+  get inFoyer() { return !this.state && this.host?.parentElement?.classList.contains("tavern-foyer"); }
+  bindFoyer(host: HTMLElement) {
+    host.parentElement!.dataset.world = "3d";
+    if (this.host === host) return;
+    this.host = this.stage = host;
+    if (!this.chairs.length) this.buildChairs(7);
+    host.replaceChildren(this.gpu.domElement);
+    let startX = 0, startAngle = 0;
+    host.onpointerdown = event => {
+      if (!event.isPrimary) return;
+      host.setPointerCapture(event.pointerId);
+      startX = event.clientX;
+      startAngle = this.foyerAngle;
+    };
+    host.onpointermove = event => {
+      if (host.hasPointerCapture(event.pointerId)) this.foyerAngle = startAngle - (event.clientX - startX) * 3.5 / this.width;
+    };
+    this.draw(performance.now());
+  }
+
   bind(input: BindInput | HTMLElement, stage?: HTMLElement | null, me?: string, players?: PlayerPublic[]) {
     const data: BindInput = input instanceof HTMLElement ? { host: input, stage: stage ?? null, me: me ?? "", players: players ?? [] } : input;
     const host = data.host, element = data.stage, myId = data.me, roster = data.players;
@@ -843,7 +865,7 @@ export class World {
   private paint = (now: number) => {
     if (this.disposed) return;
     this.frame = requestAnimationFrame(this.paint);
-    if (document.hidden || !this.stage?.isConnected || now - this.last < 1000 / (this.coarse ? 31 : 62)) return;
+    if (document.hidden || !this.stage?.isConnected || now - this.last < 1000 / (this.coarse || this.inFoyer ? 31 : 62)) return;
     try { this.draw(now); } catch (error) { console.warn("3D scene unavailable", error); this.fallback(); }
   };
 
@@ -869,7 +891,7 @@ export class World {
     if (this.sampleFrames >= 45) {
       const mean = this.sampleDuration / this.sampleFrames;
       const ratio = this.gpu.getPixelRatio();
-      const target = this.coarse ? 33 : 20;
+      const target = this.coarse || this.inFoyer ? 33 : 20;
       const scale = mean > target * 1.5 ? .83 : mean < target * 1.04 ? 1.09 : 1;
       const next = clamp(ratio * scale, Math.min(this.maxRatio, .92), this.maxRatio);
       if (Math.abs(next - ratio) > .055) this.gpu.setDrawingBufferSize(this.width, this.height, next);
@@ -879,6 +901,19 @@ export class World {
     this.last = now;
     const mine = this.guests.get(this.me);
     const camera = this.view.camera;
+    if (this.inFoyer) {
+      const aspect = this.width / this.height;
+      const angle = this.foyerAngle + (this.reduced ? 0 : Math.sin(now * .00017) * .065);
+      const distance = 7.2;
+      camera.position.set(distance * Math.sin(angle), 3.48, distance * Math.cos(angle));
+      camera.fov = T.MathUtils.radToDeg(2 * Math.atan(.5 / Math.min(1.09, aspect * 1.15)));
+      camera.aspect = aspect;
+      camera.lookAt(0, aspect < .61 ? 1.45 : aspect < .92 ? .85 : 1.53, 0);
+      camera.updateProjectionMatrix();
+      this.hall.update(now, dt, false);
+      this.gpu.render(this.scene, camera);
+      return;
+    }
     this.followSelf();
     this.view.update(rect, mine?.actor.root.position, clamp(elapsed * .001, .001, .4), this.width, this.height);
     // From above the table the camera rises through the roof; the beams and chandelier would fill the view.

@@ -36,7 +36,20 @@ export function privateOps(file:string,admin:string,edge:string,publicOrigin:str
   res.once("finish",()=>charge(k,2*(1000+Math.min(Number(req.headers["content-length"])||0,16384)+(Number(res.getHeader("Content-Length"))||0))));next();
  };
  const install=(app:Express,io:Server,rooms:()=>RoomManager)=>{
-  const stats=()=>{const manager=rooms(),r=manager.getRoom(manager.roomCodes()[0]||"");return {seats:r?.players.length??0,online:r?.players.filter(p=>p.connected).length??0,phase:phases[r?.phase??"lobby"],active:!!r&&!["lobby","result"].includes(r.phase)}};
+  const stats=()=>{
+    const manager=rooms();
+    let seats=0, online=0, active=false, phase=phases.lobby;
+    const codes=manager.roomCodes();
+    for(const code of codes){
+      const room=manager.getRoom(code);
+      if(!room)continue;
+      seats+=room.players.length;
+      online+=room.players.filter(player=>player.connected).length;
+      active ||= room.phase!=="lobby" && room.phase!=="result";
+      phase=phases[room.phase];
+    }
+    return {seats,online,active,phase:codes.length>1 ? codes.length+" 桌 · "+(active?"对局中":"等候入席") : phase};
+  };
   const observe=()=>{const s=stats();const key=s.seats+"/"+s.online+"/"+s.phase;if(key!==snapshot){snapshot=key;log(s.phase+" · 已入座 "+s.seats+" · 在线 "+s.online)}};
   const timer=setInterval(()=>{observe();const now=Date.now();for(const [k,t] of sessions)if(t.expiry<now)sessions.delete(k);for(const [k,r] of attempts)if(r.t<now)attempts.delete(k);db.prepare("DELETE FROM usage WHERE d<?").run(day()-2)},10000);timer.unref();
   io.engine.on("connection",sock=>{const k=key(sock.request);

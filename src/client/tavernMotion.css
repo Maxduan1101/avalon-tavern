@@ -4,6 +4,19 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+.inn-play:has([data-stick]) :is(.inn-stage,.inn-controls) {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* Move only the stick graphic. The jump and seat buttons retain their layout and hit boxes. */
+.inn-stick[data-floating] {
+  transform: translate3d(var(--stick-left), var(--stick-top), 0);
+  z-index: 14;
+  pointer-events: none;
+  opacity: .85;
+}
 .inn-seat .inn-body.inn-away { opacity: 0; }
 .inn-roam {
   position: absolute;

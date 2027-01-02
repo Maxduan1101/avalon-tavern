@@ -4,13 +4,13 @@ import type { Point } from "./walkPlan";
 /**
  * The tavern floor, in world units with the table on the origin.
  * One unit is about 60 cm. North (-z) is the bar, west (-x) the booths,
- * east the rainy window, south the front door.
+ * east the snowy woods, south the front door.
  *
  * Both sides read this file: the browser builds and walks the room from it, the
  * server checks that someone really stands where a prop is before it works.
  */
 export const ROOM = { west: -15.8, east: 15.8, north: -12.3, south: 14.5, height: 7.8 } as const;
-export const TABLE = { radius: 2.35, top: 1.16, seat: 3.05 } as const;
+export const TABLE = { radius: 3.25, top: 1.16, seat: 3.87 } as const;
 export const BAR = { west: -6.6, east: 6.6, front: -8.2, back: -9.55, top: 1.32 } as const;
 export const DOOR = { x: 0, z: ROOM.south - .8 } as const;
 

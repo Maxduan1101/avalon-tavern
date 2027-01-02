@@ -7,7 +7,7 @@ import { RoomManager, type JoinResult } from "./roomManager";
 import { RoomStore, RoomStorageError } from "./roomStore";
 import { snapshotRoom, roomSnapshotSchema } from "./roomSnapshot";
 import { RoomPersistence } from "./roomPersistence";
-import { DAWN_MS, LOOK_MS } from "../shared/night";
+import { DAWN_MS } from "../shared/night";
 import { profile } from "../shared/tableProfile";
 import { CommandCapacityError, RECEIPTS_PER_OWNER, type CommandReceipt } from "./commandReceipt";
 
@@ -69,19 +69,38 @@ describe("Private transactional room storage", () => {
       return rooms;
     };
     const first = table();
-    const host = first.createRoom("Host", 5, "goat");
-    const guest = first.createRoom("Guest", 5, "rabbit");
-    first.createRoom("Legacy");
-    expect(first.getPublicState(host.roomCode).players[1].avatar).toBe("rabbit");
-    first.setPlayerAvatar(host.roomCode, guest.playerId, guest.sessionToken, "panda");
+    const host = first.createRoom("Host", 10, "ice");
+    const guest = first.createRoom("Guest", 10, "kid");
+    first.createRoom("Rose", 10, "rose");
+    first.createRoom("Blush", 10, "blush");
+    for (let i = 4; i < 10; i++) first.createRoom(`Guest${i}`);
+    expect(first.getPublicState(host.roomCode).players[1].avatar).toBe("kid");
+    first.setPlayerAvatar(host.roomCode, guest.playerId, guest.sessionToken, "snowcat");
     const snapshot = snapshotRoom(first.getRoom(host.roomCode)!, null);
-    delete snapshot.players[2].avatar;
+    expect(snapshot.players.slice(4).every(p => p.avatar === "penguin")).toBe(true);
+    delete snapshot.players[9].avatar;
     const store = open();
     store.save(snapshot);
     store.close();
     const second = table();
     restore(second, open());
-    expect(second.getPublicState(host.roomCode).players.map(p => p.avatar)).toEqual(["goat", "panda", "cat"]);
+    expect(second.getPublicState(host.roomCode).players.map(p => p.avatar)).toEqual(
+      ["ice", "snowcat", "rose", "blush", "penguin", "penguin", "penguin", "penguin", "penguin", "moss"]);
+  });
+
+  it("migrates only known retired avatars while preserving seat data", () => {
+    const { room } = game(manager());
+    const snapshot = snapshotRoom(room, null);
+    const legacy = (avatar: unknown) => ({
+      ...snapshot, players: [{ ...snapshot.players[0], avatar }, ...snapshot.players.slice(1)],
+    });
+    for (const avatar of ["pig", "frog", "cat", "fox", "panda", "rabbit", "shark", "owl", "dog", "goat", "twin"]) {
+      expect(roomSnapshotSchema.parse(legacy(avatar)).players[0])
+        .toEqual({ ...snapshot.players[0], avatar: avatar === "twin" ? "penguin" : "moss" });
+    }
+    for (const invalid of [null, "missing", "__proto__", 3, ["twin"]]) {
+      expect(roomSnapshotSchema.safeParse(legacy(invalid)).success).toBe(false);
+    }
   });
 
   it("migrates a v1 database without changing player tokens, roles, timers or the entrance signing key", () => {
@@ -160,7 +179,7 @@ describe("Private transactional room storage", () => {
       else if (night.step === "dawn") vi.advanceTimersByTime(DAWN_MS + 1);
       else {
         seats.forEach(seat => { const mine = rooms.getPrivateState(code, seat.playerId).night; if (mine?.called && !mine.raised) rooms.nightAct(code, seat.playerId, seat.sessionToken, "rise"); });
-        if (rooms.getPublicState(code).night?.looking) vi.advanceTimersByTime(LOOK_MS + 1);
+        seats.filter(seat => rooms.getPrivateState(code, seat.playerId).night?.raised).forEach(seat => rooms.nightAct(code, seat.playerId, seat.sessionToken, "lower"));
       }
     }
     const room = rooms.getRoom(code)!, assassin = room.players.find(player => player.role === "assassin")!;

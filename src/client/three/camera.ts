@@ -1,4 +1,6 @@
 import * as T from "three";
+import { CARD_RADIUS } from "./identityCard";
+import type { Fixture } from "../../shared/fixtures";
 import { BAR, ROOM, SPOTS, TABLE, toUnit, seatSpot, settle, type Spot } from "../../shared/floorPlan";
 
 const clamp = T.MathUtils.clamp;
@@ -10,9 +12,9 @@ const hit = new T.Vector3();
 /** Where the camera is and what the player is doing with it. */
 export type CameraMode = "seat" | "overview" | "follow" | "mix" | "aim";
 
-const EYE = 2.64;
-const SEAT_DISTANCE = TABLE.seat + 1.88;
-const PITCH_SEAT = .18;   // glancing down from your seat at the table, with the neighbours in frame
+const EYE = 2.29;
+const SEAT_DISTANCE = TABLE.seat + .215;
+const PITCH_SEAT = .30;   // glancing down from your seat at the table, with the neighbours in frame
 const PITCH_TOP = .84;   // high enough to see the felt and low enough to recognise faces
 const PITCH_FOLLOW = .27;
 
@@ -36,6 +38,27 @@ export class View {
   private lookPitch = 0;
   private orbit = 0;
   private orbitPitch = 0;
+  private opening?: Fixture;
+  get lookout() { return this.opening; }
+
+  // Both cues use the same frame clock as the card and the dealer.
+  peek = 0;
+  bowed = 0;
+  drafting = false;
+  ballot = false;
+  mission = false;
+  dealing?: { elapsed: number; bartender: T.Vector3; collecting?:boolean; lights?:boolean; spread?:number; cards?:number };
+  private dealerYaw = 0;
+
+  /** Only the person pushing the window or door leans in to look outside. */
+  lookOutside(f?:Fixture) {
+    if (f && this.mode !== "follow") return;
+    if (f) {
+      this.yaw = f.rotation;
+      this.orbit = this.orbitPitch = 0;
+    }
+    this.opening = f;
+  }
   private pitch = PITCH_TOP;
   private seatIndex = 0;
   private seatCount = 1;
@@ -46,6 +69,9 @@ export class View {
   private abort = new AbortController();
   private fingers = new Map<number, T.Vector2>();
   private pinchLimit = 1;
+  get pinching() { return this.raisable() && this.fingers.size > 1; }
+  /** Once the thumb starts steering, another finger can freely turn the camera. */
+  releasePointer(id: number) { this.fingers.delete(id); }
   private drag = false;
   private origin = new T.Vector2();
   private stage?: HTMLElement;
@@ -59,6 +85,10 @@ export class View {
   onAimDrag?: (dx: number, dy: number) => void;
   /** Rotation applied by the mixing close-up, driven by a drag. */
   mixTurn = 0;
+  mixPitch = 0;
+  serve = false;
+  onTap?: (clientX:number,clientY:number)=>boolean;
+  centerBar(){this.mixTurn=this.mixPitch=0;}
   private wide = 0;
   private wideTarget = 0;
   get roomView() { return this.mode === "overview" && this.wide > .2; }
@@ -92,12 +122,13 @@ export class View {
 
   setMode(mode: CameraMode) {
     if (mode === this.mode) return;
+    this.opening = undefined;
     this.mode = mode;
     if (mode !== "overview") this.liftTarget = this.lift = this.wideTarget = this.wide = 0;
     if (mode === "seat") this.yaw = this.seatYaw;
     if (mode === "overview") { this.pitch = PITCH_TOP; this.yaw = this.seatYaw; }
     if (mode === "follow") { this.orbit = 0; this.orbitPitch = 0; this.yaw = this.seatYaw + this.lookYaw; }
-    if (mode === "mix") this.mixTurn = 0;
+    if (mode === "mix") this.centerBar();
     if (mode === "aim") { this.aimAz = 0; this.aimEl = 0; }
     this.sync();
   }
@@ -114,6 +145,7 @@ export class View {
 
   /** Pull the camera up to the overview or settle it back into the chair. */
   raise(up: boolean) {
+    this.opening = undefined;
     if (up && this.mode === "follow") {
       this.setMode("overview");
       this.lift = 1;
@@ -122,7 +154,7 @@ export class View {
     this.wideTarget = 0;
     this.liftTarget = up ? 1 : 0;
     this.mode = up ? "overview" : "seat";
-    if (up) { this.pitch = PITCH_TOP; this.yaw = this.seatYaw; this.lookYaw = 0; }
+    if (up) { this.pitch = this.drafting ? 1.17 : PITCH_TOP; this.yaw = this.seatYaw; this.lookYaw = 0; }
     this.sync();
   }
 
@@ -151,20 +183,10 @@ export class View {
         this.drag = false;
         return;
       }
-      const action = (event.target as Element).closest<HTMLElement>("[data-camera]")?.dataset.camera;
-      if (!action) return;
-      if (action === "reset") this.reset();
-      else if (action === "follow") this.raise(!this.raised);
-      else if (action === "minus") {
-        if (this.raised) this.wideTarget = 1;
-        else this.raise(true);
-      } else if (action === "plus") {
-        if (this.wideTarget > 0) this.wideTarget = 0;
-        else this.raise(false);
-      }
+      if ((event.target as Element).closest("[data-camera=follow]")) this.raise(!this.raised);
     }, { capture: true, signal });
     stage.addEventListener("wheel", event => {
-      if (this.mode === "aim" || this.mode === "mix") return;
+      if (this.dealing || this.peek > 0 || this.mode === "aim" || this.mode === "mix") return;
       event.preventDefault();
       if (this.mode === "seat" || this.mode === "overview") {
         // Scrolling up zooms in toward the chair, scrolling down pulls back to the whole table.
@@ -180,7 +202,7 @@ export class View {
       }
     }, { passive: false, signal });
     stage.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || (event.target as Element).closest("button,[data-table-hit]")) return;
+      if (this.dealing || this.peek > 0 || event.button !== 0 || (event.target as Element).closest("button,[data-table-hit]")) return;
       const point = new T.Vector2(event.clientX, event.clientY);
       if (!this.fingers.size) { this.drag = false; this.origin.copy(point); }
       else this.drag = true;
@@ -214,15 +236,17 @@ export class View {
         this.onAimDrag?.(dx / this.width, dy / this.height);
       } else if (this.mode === "seat") {
         this.lookYaw -= dx * 3.15 / this.width;
-        this.lookPitch = clamp(this.lookPitch + dy * 1.4 / this.height, -.4, .32);
+        this.lookPitch = clamp(this.lookPitch + dy * 1.4 / this.height, -.48, .69);
       } else if (this.mode === "overview") {
         this.yaw -= dx * 3.4 / this.width;
         this.pitch = clamp(this.pitch + dy * 1.2 / this.height, .76, 1.35);
       } else if (this.mode === "follow") {
-        this.orbit -= dx * 2.8 / this.width;
+        this.orbit -= dx * (this.opening ? 1.48 : 2.8) / this.width;
+        if (this.opening && Math.abs(this.orbit) > 1.06) this.lookOutside();
         this.orbitPitch = clamp(this.orbitPitch + dy * 1.4 / this.height, -.3, .5);
       } else if (this.mode === "mix") {
-        this.mixTurn = clamp(this.mixTurn - dx * 4 / this.width, -.6, .6);
+        this.mixTurn = clamp(this.mixTurn - dx * 6.2 / this.width, -7.2, 4.2);
+        this.mixPitch = clamp(this.mixPitch + dy * 4.8 / this.height, -.78, 2.68);
       }
     }, { signal });
     window.addEventListener("pointerup", event => {
@@ -230,10 +254,13 @@ export class View {
 
       if (this.drag || this.fingers.size || !stage.contains(event.target as Element)) return;
       if ((event.target as Element).closest(".player-card[role=button],button,[data-table-hit]")) return;
-      if (this.mode !== "seat" && this.mode !== "overview" && this.mode !== "follow") return;
-      this.walk(event.clientX, event.clientY);
+      this.tap(event.clientX, event.clientY);
     }, { signal });
-    window.addEventListener("pointercancel", event => { this.fingers.delete(event.pointerId); }, { signal });
+    window.addEventListener("pointercancel", event => this.releasePointer(event.pointerId), { signal });
+    window.addEventListener("lostpointercapture", event => {
+      if (!stage.hasPointerCapture(event.pointerId)) this.releasePointer(event.pointerId);
+    }, { signal });
+    window.addEventListener("blur", () => this.fingers.clear(), { signal });
   }
 
   // Rendering fills the viewport. setViewOffset shifts the principal point into the stage.
@@ -243,7 +270,10 @@ export class View {
     return new T.Vector2(clientX / this.fullWidth * 2 - 1, 1 - clientY / this.fullHeight * 2);
   }
 
-  private walk(clientX: number, clientY: number) {
+  /** Both sides of the stage use the same item picking and tap-to-walk rules. */
+  tap(clientX: number, clientY: number) {
+    if (this.onTap?.(clientX, clientY)) return;
+    if (this.mode !== "seat" && this.mode !== "overview" && this.mode !== "follow") return;
     const ndc = this.ndc(clientX, clientY);
     ray.setFromCamera(ndc, this.camera);
     if (!ray.ray.intersectPlane(floor, hit)) return;
@@ -282,8 +312,8 @@ export class View {
     this.width = Math.max(1, rect.width);
     this.height = Math.max(1, rect.height);
     const cam = this.camera;
-    const dx = (fullWidth - rect.width) * .5 - rect.left;
-    const dy = (fullHeight - rect.height) * .5 - rect.top;
+    const dx = this.dealing ? 0 : ((fullWidth - rect.width) * .5 - rect.left) * (1-this.peek);
+    const dy = this.dealing ? 0 : ((fullHeight - rect.height) * .5 - rect.top) * (1-this.peek);
     this.fullWidth = fullWidth;
     this.fullHeight = fullHeight;
     const k = this.reduced ? 1 : 1 - Math.exp(-dt * 9);
@@ -292,15 +322,28 @@ export class View {
     if (Math.abs(this.liftTarget - this.lift) < .002) this.lift = this.liftTarget;
     // Frame the actual play area. A portrait screen needs extra horizontal room.
     const crowd = clamp((this.seatCount - 6) / 4, 0, 1);
-    // At a crowded table the two nearest heads otherwise cover the next pair of seats.
-    const eyeHeight = EYE + crowd * (.76 + .64 * crowd);
-    const chairPitch = PITCH_SEAT + crowd * (.12 + .13 * crowd);
-    const close = Math.min(this.width * (.57 - .046 * crowd * crowd), this.height * 1.32, fullHeight * 1.18);
-    const far = Math.min(this.width * 1.25, this.height * 1.49) * (1 - this.wide * .39);
-    const other = this.mode === "mix" ? Math.min(this.width * 1.04, this.height * 1.24) :
-      this.mode === "follow" ? Math.min(this.width * .86, this.height * .93) : close;
+    // Keep the eye just inside the chair. The nearest pair sit in peripheral
+    // vision at a full table, so give them headroom without craning overhead.
+    const eyeHeight = EYE + crowd * .16;
+    const chairPitch = this.mission ? .665 : this.ballot ? .71 : PITCH_SEAT + crowd * .032;
+    const close = Math.min(this.width * .81, this.height * .90, fullHeight * .69);
+    const atTable = this.mode === "seat" || this.mode === "overview";
+    const peripheral = atTable && this.seatCount === 5 && this.width > this.height ?
+      T.MathUtils.lerp(.81,.383,T.MathUtils.smoothstep(this.width/this.height,1.1,1.54)) : .81;
+    const far = Math.min(this.width * 1.23, this.height * 1.36) * (1 - this.wide * .39);
+    const other = this.mode === "mix" ? Math.min(this.width * 1.24, this.height * .89) :
+      this.mode === "follow" ? Math.min(this.width * .86, this.height * .93) : Math.min(close,this.width*peripheral);
     const blend = this.lift * this.lift * (3 - 2 * this.lift);
-    const focal = T.MathUtils.lerp(other, far, blend);
+    const lean = this.mode === "seat" ? this.peek : 0;
+    const frame = T.MathUtils.lerp(this.mission ? Math.min(this.width*.84,this.height*1.64) : this.ballot ? Math.min(this.width * .87, this.height * .98) : other, far, blend);
+    const spreading = this.dealing?.spread;
+    const spread = spreading == null ? 0 : T.MathUtils.smoothstep(spreading,-190,500);
+    const n = this.dealing?.cards ?? 0;
+    const across = n>5 ? Math.ceil(n/2) : n;
+    const showLens = Math.min(fullWidth * 3.24 / (Math.max(3,across)*.645+.47),fullHeight * (n>5 ? 1.11 : 1.32));
+    const focal = this.dealing?.lights ? Math.min(fullWidth*.99,fullHeight*.98) :
+      this.dealing ? T.MathUtils.lerp(Math.min(fullWidth * .89, fullHeight * .96),showLens,spread) :
+      T.MathUtils.lerp(frame, Math.min(this.width * 1.09, fullHeight * 1.135), lean);
     const fov = T.MathUtils.radToDeg(2 * Math.atan(fullHeight * .5 / Math.max(1, focal)));
     if (cam.fov !== fov || cam.aspect !== fullWidth / fullHeight || !cam.view?.enabled ||
         cam.view.offsetX !== dx || cam.view.offsetY !== dy || cam.view.fullWidth !== fullWidth || cam.view.fullHeight !== fullHeight) {
@@ -309,12 +352,38 @@ export class View {
     }
     const lerpTo = (want: T.Vector3, rate = k) => { this.position.lerp(want, rate); return this.position; };
 
-    if (this.raisable() && (this.liftTarget > 0 || this.lift > .001)) {
+    if (this.dealing?.lights) {
+      const yaw = this.seatYaw;
+      cam.position.set(2.4*Math.sin(yaw),8.06,2.4*Math.cos(yaw));
+      cam.lookAt(0,1.21,0);
+    } else if (this.dealing) {
+      // A low circular dolly inside the table follows each stop. Track only
+      // the bearing so that the camera never bobs with the keeper's stride.
+      const { bartender, elapsed, collecting } = this.dealing;
+      const bearing=Math.atan2(bartender.x,-bartender.z);
+      const delta=bearing-this.dealerYaw;
+      this.dealerYaw=elapsed<140 || collecting
+        ? bearing : this.dealerYaw+Math.atan2(Math.sin(delta),Math.cos(delta))*(1-Math.exp(-dt*7));
+      const s=Math.sin(this.dealerYaw), c=Math.cos(this.dealerYaw);
+      const wide=collecting ? 1-T.MathUtils.smoothstep(elapsed,755,1560) : 0;
+      const arrival=collecting ? 0 : T.MathUtils.smoothstep(Math.hypot(bartender.x,bartender.z),5.4,7.43);
+      const distance=1+wide*1.2;
+      const target=3.13+crowd*.41+arrival*2.1-wide*1.14;
+      this.position.set(-s*distance+c*.28,3.52+crowd*.72+wide*1.56+arrival*.88,c*distance+s*.28);
+      this.target.set(s*target-c*.31,1.83+arrival*.42-wide*.28,-c*target-s*.31);
+      if (spread) {
+        // Travel in over the felt and keep the full spread inside narrow screens.
+        this.position.lerp(new T.Vector3(-s*.81,3.94,c*.81),spread);
+        this.target.lerp(new T.Vector3(s*2.17,1.50,-c*2.17),spread);
+      }
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.raisable() && (this.liftTarget > 0 || this.lift > .001)) {
       // Blend from the chair to a high orbit over the table.
       const a = 2 * pi * this.seatIndex / this.seatCount;
       const seatEye = new T.Vector3(Math.sin(a) * SEAT_DISTANCE, eyeHeight, -Math.cos(a) * SEAT_DISTANCE);
       const turn = this.overheadYaw;
-      const dist = 13.4 + this.wide * 3;
+      const dist = this.drafting ? T.MathUtils.lerp(10.35,17.7,this.wide) : 14.7 + this.wide * 3;
       const high = new T.Vector3(Math.sin(turn) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(turn) * Math.cos(this.pitch)).multiplyScalar(dist);
       const s = this.lift * this.lift * (3 - 2 * this.lift);
       // Spherical-ish blend: lift the camera up and pull it back along the look direction.
@@ -331,12 +400,27 @@ export class View {
       cam.lookAt(this.target);
     } else if (this.mode === "seat") {
       const a = 2 * pi * this.seatIndex / this.seatCount;
-      const eye = new T.Vector3(Math.sin(a) * SEAT_DISTANCE, eyeHeight, -Math.cos(a) * SEAT_DISTANCE);
-      const yaw = this.seatYaw + this.lookYaw;
-      const pitch = chairPitch + this.lookPitch;
+      // Pitch first, then let the shoulders follow. The card remains on the
+      // same radial line through the chair even when coming from a side glance.
+      const radius = (this.mission ? 3.66 : SEAT_DISTANCE) - .625 * lean * lean - .16*this.bowed;
+      const height = T.MathUtils.lerp(this.mission ? TABLE.top+.83 : eyeHeight - .21*this.bowed, TABLE.top + .668, lean);
+      const eye = new T.Vector3(Math.sin(a) * radius, height, -Math.cos(a) * radius);
+      const yaw = this.seatYaw + Math.atan2(Math.sin(this.lookYaw),Math.cos(this.lookYaw)) * (1-lean);
+      const pitch = T.MathUtils.lerp(T.MathUtils.lerp(chairPitch + this.lookPitch,.85,this.bowed),
+        Math.atan2(height - TABLE.top - .196, radius - CARD_RADIUS), lean);
       const dir = new T.Vector3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
       this.position.copy(eye);
       this.target.copy(eye).addScaledVector(dir, 4);
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.mode === "follow" && this.opening) {
+      const f=this.opening, angle=this.heading;
+      const height=f.sill + f.height * .56;
+      const distance=Math.min(2.1, f.width * (fullWidth < fullHeight ? .67 : .59));
+      const eye=new T.Vector3(f.x+Math.sin(f.rotation)*distance,height,f.z+Math.cos(f.rotation)*distance);
+      const target=eye.clone().sub(new T.Vector3(Math.sin(angle),this.orbitPitch+.17,Math.cos(angle)).multiplyScalar(4));
+      this.position.lerp(eye,k);
+      this.target.lerp(target,k);
       cam.position.copy(this.position);
       cam.lookAt(this.target);
     } else if (this.mode === "follow" && focus) {
@@ -358,10 +442,13 @@ export class View {
       cam.lookAt(this.target);
     } else if (this.mode === "mix") {
       const s = SPOTS.mix;
-      const eye = new T.Vector3(s.x + Math.sin(this.mixTurn) * .85, BAR.top + 1.39, BAR.front + 2.15);
-      const anchor = new T.Vector3(s.x, BAR.top + .56, BAR.back + .65);
-      this.position.lerp(eye, k);
-      this.target.lerp(anchor, k);
+      const eye = this.serve ? new T.Vector3(s.x,1.91,BAR.front+.71) :
+        new T.Vector3(s.x + this.mixTurn, BAR.top+1.08+this.mixPitch*.26, BAR.front + 2.15);
+      const anchor = this.serve ? new T.Vector3(s.x,1.572,BAR.front-.31) :
+        new T.Vector3(s.x+this.mixTurn, BAR.top+.75+this.mixPitch, BAR.back-1.5);
+      const settle = this.serve && !this.reduced ? 1-Math.exp(-dt*5) : k;
+      this.position.lerp(eye, settle);
+      this.target.lerp(anchor, settle);
       cam.position.copy(this.position);
       cam.lookAt(this.target);
     } else if (this.mode === "aim" && focus) {

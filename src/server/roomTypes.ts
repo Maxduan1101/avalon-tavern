@@ -5,6 +5,7 @@ import type { NightInternal } from "./nightEngine";
 
 export interface PlayerInternal {
   id: string;
+  record?: import("../shared/game").RoomRecord;
   sessionToken: string;
   name: string;
   avatar: import("../shared/tavern").Avatar;
@@ -52,6 +53,8 @@ export interface RoomInternal {
   winner: Winner | null;
   winnerReason: string;
   winnerDetails?: WinnerDetails;
+  /** The base win was already awarded on entering a post-victory assassination. */
+  victoryCredited?: boolean;
   localUrls: string[];
   aiSimulating?: boolean;
   aiTimeout?: NodeJS.Timeout;

@@ -7,7 +7,7 @@ import { RoomStore } from "./infrastructure/roomStore";
 import { RoomPersistence } from "./infrastructure/roomPersistence";
 import { snapshotRoom,parseRoomSnapshot } from "./infrastructure/roomSnapshot";
 import { profile } from "../shared/tableProfile";
-import { DAWN_MS, LOOK_MS } from "../shared/night";
+import { DAWN_MS } from "../shared/night";
 const FIVE=300_000;
 /** Drives the table's opening night (look, bow, called looks, dawn) up to the first team phase. */
 function dawn(manager:RoomManager,code:string,players:{playerId:string;sessionToken:string}[]){
@@ -18,7 +18,7 @@ function dawn(manager:RoomManager,code:string,players:{playerId:string;sessionTo
   else if(night.step==="dawn")vi.advanceTimersByTime(DAWN_MS+1);
   else{
    for(const p of players){const mine=manager.getPrivateState(code,p.playerId).night;if(mine?.called&&!mine.raised)manager.nightAct(code,p.playerId,p.sessionToken,"rise");}
-   if(manager.getPublicState(code).night?.looking)vi.advanceTimersByTime(LOOK_MS+1);
+   for(const p of players)if(manager.getPrivateState(code,p.playerId).night?.raised)manager.nightAct(code,p.playerId,p.sessionToken,"lower");
   }
  }
  expect(manager.getRoom(code)!.phase).toBe("team");

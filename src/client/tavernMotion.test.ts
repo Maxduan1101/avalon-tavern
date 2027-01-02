@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TavernMotion, stickVector, walk } from "./tavernMotion";
+import { strideFactor } from "../shared/drinks";
 import { TABLE, toUnit } from "../shared/floorPlan";
 import { HOP_MS, WALK_SPEED } from "../shared/parkour";
 import type { MovePose } from "../shared/tavern";
@@ -66,7 +67,7 @@ describe("3D movement input and packets", () => {
   function setup(frameMs = 16) {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     vi.stubGlobal("window", Object.assign(new EventTarget(), {
-      setTimeout, clearTimeout,
+      setTimeout, clearTimeout, innerWidth: 600,
       requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), frameMs),
       cancelAnimationFrame: clearTimeout,
     }));
@@ -76,17 +77,36 @@ describe("3D movement input and packets", () => {
       offsetWidth: 600, querySelector: () => ({}),
       querySelectorAll: () => [{ dataset: { body: "me" }, classList: { remove: vi.fn() } }],
       setAttribute: vi.fn(), removeAttribute: vi.fn(),
+      contains: () => true, setPointerCapture: vi.fn(), hasPointerCapture: () => true, releasePointerCapture: vi.fn(),
     };
     const root = { querySelector: (s: string) => s === ".inn-stage" ? stage : null, contains: () => true };
     const packets: MovePose[] = [];
     const motion = new TavernMotion(root as unknown as HTMLElement, pose => packets.push(pose));
     const roster = [{ id: "me", name: "me", position: 0, connected: true, ready: true, isHost: false }];
-    const view = { live: true, yaw: 0, heading: Math.PI, seat: () => toUnit(TABLE.seat, 0), mode: "seat" };
+    const view = { live: true, yaw: 0, heading: Math.PI, seat: () => toUnit(TABLE.seat, 0), mode: "seat",
+      pinching: false, releasePointer: vi.fn(), tap: vi.fn() };
     const connect = () => { motion.sync("me", roster); motion.world = view; };
     connect();
     const key = (code: string, type = "keydown") =>
       window.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { code }));
-    return { motion, view, packets, key, connect };
+    return { motion, view, packets, key, connect, stage };
+  }
+
+  function touchSetup() {
+    const controls = setup();
+    const style = new Map<string, string>();
+    const stick = {
+      dataset: {}, getBoundingClientRect: () => ({ left: 30, top: 500, width: 100, height: 100 }),
+      style: { setProperty: style.set.bind(style), removeProperty: style.delete.bind(style) },
+    };
+    const play = { querySelector: (selector: string) => selector === "[data-stick]" ? stick : null };
+    const floor = Object.assign(new Element(), { closest: (selector: string) => selector === ".inn-play" ? play : null });
+    const pointer = (type: string, clientX: number, clientY: number, pointerId = 1, target: Element = floor, pointerType = "touch") => {
+      const event = Object.assign(new Event(type, { cancelable: true }), { button: 0, pointerId, clientX, clientY, pointerType });
+      Object.defineProperty(event, "target", { value: target });
+      return window.dispatchEvent(event);
+    };
+    return { ...controls, stick, style, pointer };
   }
 
   afterEach(() => {
@@ -133,6 +153,21 @@ describe("3D movement input and packets", () => {
     expect(packets).toHaveLength(0);
   });
 
+  it("a better drink raises the walking pace temporarily without stacking", () => {
+    const { motion } = setup();
+    motion.boost(strideFactor(5),750);
+    motion.boost(strideFactor(1),3000);
+    motion.push(0,-.5);
+    vi.advanceTimersByTime(560);
+    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED*strideFactor(5),2);
+    vi.advanceTimersByTime(720);
+    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED,2);
+    motion.boost(strideFactor(3),1000);
+    motion.boost(strideFactor(3),1000);
+    vi.advanceTimersByTime(560);
+    expect(motion.localPose!.vz).toBeCloseTo(.5*WALK_SPEED*strideFactor(3),2);
+  });
+
   it("honours a partial diagonal push and caps keyboard diagonals at the walking pace", () => {
     const { motion, key } = setup();
     motion.push(-.3, -.4);
@@ -169,6 +204,77 @@ describe("3D movement input and packets", () => {
     vi.advanceTimersByTime(HOP_MS);
     expect(motion.localPose).toMatchObject({ grounded: true, y: 0 });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("floats under a left touch, ignores jitter, then follows long swipes for quick reversals", () => {
+    const { motion, view, stage, stick, style, pointer } = touchSetup();
+    expect(pointer("pointerdown", 233, 210)).toBe(false);
+    expect(stage.setPointerCapture).toHaveBeenCalledWith(1);
+    expect(stick.dataset).toMatchObject({ active: "", floating: "" });
+    expect(style.get("--stick-left")).toBe("153px");
+    expect(style.get("--stick-top")).toBe("-340px");
+    pointer("pointermove", 234, 208);
+    expect(motion.roaming).toBe(false);
+    pointer("pointermove", 233, 210 - .545 * 34.5);
+    vi.advanceTimersByTime(560);
+    expect(motion.localPose!.vz).toBeCloseTo(.5 * WALK_SPEED, 2);
+    expect(view.releasePointer).toHaveBeenCalledWith(1);
+    pointer("pointermove", 233, 90);
+    expect(parseFloat(style.get("--stick-y")!)).toBeCloseTo(-34.5);
+    pointer("pointermove", 233, 160);
+    expect(parseFloat(style.get("--stick-y")!)).toBeCloseTo(34.5);
+    expect(pointer("pointerdown", 508, 220, 2)).toBe(true);
+    pointer("pointerup", 520, 200, 2);
+    expect(stick.dataset).toHaveProperty("active");
+    pointer("pointercancel", 233, 160);
+    vi.advanceTimersByTime(500);
+    expect(stage.releasePointerCapture).toHaveBeenCalledWith(1);
+    expect(style.size).toBe(0);
+    expect(stick.dataset).toEqual({});
+    expect(view.tap).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("hands pinches and quick floor taps to the camera, ignoring a resting thumb", () => {
+    const { motion, view, stage, stick, pointer } = touchSetup();
+    pointer("pointerdown", 120, 210);
+    view.pinching = true;
+    pointer("pointerdown", 460, 210, 2);
+    expect(stick.dataset).toEqual({});
+    expect(stage.releasePointerCapture).not.toHaveBeenCalled();
+    pointer("pointermove", 200, 210);
+    pointer("pointerup", 200, 210);
+    expect(view.tap).not.toHaveBeenCalled();
+    expect(motion.roaming).toBe(false);
+    view.pinching = false;
+    pointer("pointerdown", 105, 220);
+    pointer("pointerup", 105, 220);
+    expect(view.tap).toHaveBeenCalledWith(105, 220);
+    pointer("pointerdown", 110, 230);
+    vi.advanceTimersByTime(300);
+    pointer("pointerup", 110, 230);
+    expect(view.tap).toHaveBeenCalledTimes(1);
+    expect(motion.roaming).toBe(false);
+  });
+
+  it("keeps mouse, right-side, UI, blocked phases and modal input away from the floating stick", () => {
+    const { motion, view, stage, pointer } = touchSetup();
+    pointer("pointerdown", 130, 200, 1, undefined, "mouse");
+    pointer("pointerdown", 300, 200);
+    const button = Object.assign(new Element(), { closest: (s: string) => s.includes("[role=button]") ? {} : null });
+    pointer("pointerdown", 130, 200, 1, button);
+    for (const mode of ["mix", "aim"]) {
+      view.mode = mode;
+      pointer("pointerdown", 130, 200);
+    }
+    view.mode = "seat";
+    motion.setRules({ seated: true, free: false });
+    pointer("pointerdown", 130, 200);
+    motion.setRules({ seated: false, free: true });
+    vi.stubGlobal("document", { hidden: false, querySelector: () => ({}) });
+    pointer("pointerdown", 130, 200);
+    expect(stage.setPointerCapture).not.toHaveBeenCalled();
+    expect(motion.roaming).toBe(false);
   });
 
   it("stops at a tapped destination and cancels a second route on manual input", () => {

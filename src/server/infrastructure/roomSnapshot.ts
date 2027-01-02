@@ -1,4 +1,6 @@
-import { AVATARS } from "../../shared/tavern";
+import { savedNight } from "../nightEngine";
+import { AVATARS, avatarForSeat, normalizeAvatar } from "../../shared/tavern";
+import { lockedEvilWin } from "../../shared/game";
 import { profileSchema } from "../../shared/tableProfile";
 import { houseSchema } from "../../shared/houseRules";
 import { NIGHT_STEPS } from "../../shared/night";
@@ -19,7 +21,9 @@ const history = z.strictObject({
   rejections: z.number().int().min(0).max(10).optional(),
   voteDetails: z.array(z.strictObject({ playerId: id, approved: z.boolean() })).max(10).optional(),
   forced: z.boolean().optional(), fails: z.number().int().min(0).max(10).optional(), result: z.enum(["success", "fail"]).optional(),
-});
+  cards: z.array(z.enum(["success", "fail"])).min(1).max(10).optional(),
+}).refine(entry => !entry.cards || (entry.type === "mission" && entry.cards.length === entry.team.length &&
+  entry.cards.filter(card => card === "fail").length === entry.fails), "Invalid mission card tally.");
 const night = z.strictObject({
   plan: z.array(z.enum(NIGHT_STEPS)).min(3).max(NIGHT_STEPS.length), index: z.number().int().min(0).max(NIGHT_STEPS.length - 1),
   done: z.array(id).max(10), raised: z.array(id).max(10), restless: z.array(id).max(10),
@@ -39,7 +43,8 @@ export const roomSnapshotSchema = z.strictObject({
   targetPlayerCount: z.number().int().min(5).max(10),
   players: z.array(z.strictObject({
     id, sessionToken: z.string().regex(/^s_[a-f0-9]{24}$/), name: z.string().min(1).max(16),
-    avatar: z.enum(AVATARS).optional(),
+    avatar: z.preprocess(normalizeAvatar, z.enum(AVATARS)).optional(),
+    record: z.strictObject({ wins: stamp, losses: stamp }).optional(),
     lobbyOfflineSince: stamp.nullable().optional(),
     isHost: z.boolean(), isAI: z.boolean(), connected: z.boolean(), ready: z.boolean(), position: z.number().int().min(0).max(9),
     role: role.nullable(), servantVariant: z.enum(["male", "female"]).nullable(),
@@ -48,12 +53,16 @@ export const roomSnapshotSchema = z.strictObject({
   score: z.strictObject({ success: z.number().int().min(0).max(3), fail: z.number().int().min(0).max(3) }),
   proposal: z.array(id).max(10), votes: z.array(z.tuple([id, z.boolean()])).max(10), missionVotes: z.array(z.tuple([id, z.boolean()])).max(10),
   history: z.array(history).max(60), winner: z.enum(["good", "evil"]).nullable(), winnerReason: z.string().max(256),
+  victoryCredited: z.literal(true).optional(),
   winnerDetails: z.strictObject({ kind: z.enum(["missionFailure", "assassinHit", "assassinMiss", "assassinTimeout", "assassinLeft","vetoLoss","missionSuccess"]), targetPlayerId: id.optional(), shooterId: id.optional() }).optional(),
   timer: timer.nullable(), speechOrder: z.array(id).max(10), speechIndex: z.number().int().min(0).max(10),
   speechNextLeaderIndex: z.number().int().min(0).max(9).nullable(), idleSince: stamp.nullable(), completedAt: stamp.nullable(),
   origin: z.string().max(128).nullable(),
   recovery: z.strictObject({ deadline: stamp, remainingMs: stamp.max(120000), timer: timer.nullable(), expectedPlayerIds: z.array(id).max(10) }).optional(),
 }).superRefine((room, ctx) => {
+  if (room.victoryCredited && (room.phase !== "assassin" || !lockedEvilWin(room) || room.players.some(p => !p.record))) {
+    ctx.addIssue({ code: "custom", message: "Invalid post-victory score." });
+  }
   if (!room.players.length) {
     // Only an automatically vacated private lobby can keep its settings without seats or a host.
     if(!room.tableRules||room.phase!=="lobby"||room.hostId!==""||room.recovery||room.timer||
@@ -89,7 +98,7 @@ export const roomSnapshotSchema = z.strictObject({
     ctx.addIssue({ code: "custom", message: "Missing phase timer." });
   }
   const activeTimer = room.recovery?.timer ?? room.timer;
-  // While a night is frozen for a missing seat it has no timer; the night carries its own clock.
+  // Only dawn has an opening timer. Manual confirmations are stored in the night.
   if ((activeTimer && activeTimer.kind !== room.phase && !room.night) || room.players.some((player, index) => player.position !== index)) {
     ctx.addIssue({ code: "custom", message: "Invalid room phase or positions." });
   }
@@ -120,8 +129,9 @@ export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSna
     ...(room.night?{night:savedNight(room)}:{}),
     ...(room.kin?{kin:Object.fromEntries(Object.entries(room.kin).map(([key, list]) => [key, [...list]]))}:{}),
     ...(room.winnerDetails?{winnerDetails:{...room.winnerDetails}}:{}),
+    ...(room.victoryCredited ? { victoryCredited: true } : {}),
     version: 2, phaseId: room.phaseId, revision: room.revision, instanceId: room.instanceId ?? room.phaseId.slice("phase_".length), code: room.code, hostId: room.hostId, phase: room.phase, targetPlayerCount: room.targetPlayerCount,
-    players: room.players.map(player => ({ ...player })), leaderIndex: room.leaderIndex, questIndex: room.questIndex,
+    players: structuredClone(room.players), leaderIndex: room.leaderIndex, questIndex: room.questIndex,
     rejectCount: room.rejectCount, score: { ...room.score }, proposal: [...room.proposal], votes: [...room.votes],
     missionVotes: [...room.missionVotes], history: structuredClone(room.history), winner: room.winner, winnerReason: room.winnerReason,
     timer: savedTimer(room.timer), speechOrder: [...room.speechOrder], speechIndex: room.speechIndex,
@@ -132,20 +142,8 @@ export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSna
 
 export function roomFromSnapshot(snapshot: RoomSnapshot, localUrls: string[]): RoomInternal {
   // `night` is stored in its saved form; RoomManager restores the live engine state.
-  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, night: _night, ...state } = snapshot;
+  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, night: _night, ...state } = structuredClone(snapshot);
   // Assign a stable appearance to seats from pre-avatar saves.
-  const players = state.players.map(player => ({ ...player, avatar: player.avatar ?? AVATARS[player.position] }));
-  return { ...structuredClone(state), players, instanceId: snapshot.instanceId ?? snapshot.phaseId.slice("phase_".length), localUrls, votes: new Map(snapshot.votes), missionVotes: new Map(snapshot.missionVotes), timer: null };
-}
-
-function savedNight(room: RoomInternal) {
-  const live = room.night!;
-  const now = Date.now();
-  const waiting = live.frozen ? live.frozen.wait : Math.max(0, live.dueAt - now);
-  const looking = live.frozen ? live.frozen.look : live.lookUntil === null ? null : Math.max(0, live.lookUntil - now);
-  return {
-    plan: [...live.plan], index: live.index, done: [...live.done], raised: [...live.raised], restless: [...live.restless], gone: [...live.gone],
-    kin: Object.fromEntries(Object.entries(live.kin).map(([key, list]) => [key, [...list]])),
-    lowerIn: looking, remaining: looking ?? waiting, frozen: live.frozen !== null,
-  };
+  const players = state.players.map(player => ({ ...player, avatar: player.avatar ?? avatarForSeat(player.position) }));
+  return { ...state, players, instanceId: snapshot.instanceId ?? snapshot.phaseId.slice("phase_".length), localUrls, votes: new Map(snapshot.votes), missionVotes: new Map(snapshot.missionVotes), timer: null };
 }

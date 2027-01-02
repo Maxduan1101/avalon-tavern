@@ -44,6 +44,7 @@ gitleaks-report.*
 # Local releases, private previews and unused artwork masters
 /*.zip
 /预览/
+/.codex-attachments/
 /public/assets/avalon-*.png
 /public/assets/tavern/crew.webp
 /public/assets/tavern/heads.webp

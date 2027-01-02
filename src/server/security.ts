@@ -1,6 +1,6 @@
 import { profileSchema } from "../shared/tableProfile";
 import { MAX_TRAVEL_MS } from "../shared/walkPlan";
-import { AVATARS, GESTURES } from "../shared/tavern";
+import { AVATARS, GESTURES, normalizeAvatar } from "../shared/tavern";
 import { sceneOpSchema } from "../shared/saloon";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RequestHandler } from "express";
@@ -110,7 +110,7 @@ const playerId = z.string().regex(/^p_[a-f0-9]{24}$/);
 const auth = { roomCode, playerId, sessionToken: z.string().regex(/^s_[a-f0-9]{24}$/) };
 // eslint-disable-next-line no-control-regex -- Player names must not contain control bytes.
 const name = z.string().trim().min(1).max(16).refine(value => !/[\u0000-\u001f\u007f]/.test(value));
-const avatar = z.enum(AVATARS);
+const avatar = z.preprocess(normalizeAvatar, z.enum(AVATARS));
 const coordinate = z.number().min(0).max(1);
 const startCoord = z.int().min(0).max(1000);
 const endCoord = z.int().min(-2000).max(3000);
@@ -197,7 +197,9 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
         (!socket.data.lean || !socket.data.playerId || !socket.data.roomCode || packet.length !== (typeof ack === "function" ? 3 : 2))) {
       reject("请先恢复当前玩家会话。"); return;
     }
-    if (!parsed || (event !== "m" && typeof ack !== "function")) { reject("请求格式不正确。"); return; }
+    if (!parsed || (event !== "m" && typeof ack !== "function") || (event === "s" && packet.length !== 3)) {
+      reject("请求格式不正确。"); return;
+    }
     if (["room:create", "room:join"].includes(event)) {
       if (!roomAttempts.take(address)) { reject("创建或加入房间过于频繁。"); return; }
     } else if (event === "voice:join" && (socket.data.playerId !== parsed.playerId || socket.data.roomCode !== parsed.roomCode)) {

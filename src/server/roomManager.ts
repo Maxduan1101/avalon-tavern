@@ -10,6 +10,7 @@ import {
   PROPOSAL_REJECTION_DURATION_MS,
   ROLE_DEFS,
   ROLE_REVEAL_DURATION_MS,
+  shuffle,
   TEAM_SELECTION_DURATION_MS,
   type PrivatePlayerState,
   type PublicRoomState,
@@ -18,10 +19,11 @@ import {
   type WinnerDetails,
 } from "../shared/game";
 import { TABLE_CODE, profile, profileSchema, force, type TableProfile } from "../shared/tableProfile";
-import { AVATARS, type Avatar } from "../shared/tavern";
-import { shuffle } from "../shared/game";
+import { AVATARS, DEFAULT_AVATAR, type Avatar } from "../shared/tavern";
+import { missionResultDuration } from "../shared/dealClock";
 import { GameError } from "../shared/errors";
 import { clearRoomAI, scheduleRoomAI } from "./roomAI";
+import { npcTarget } from "./domain/npcStrategy";
 import { RoomRecovery } from "./roomRecovery";
 import { settleHouse } from "../shared/houseRules";
 import { NightEngine } from "./nightEngine";
@@ -53,6 +55,8 @@ export interface RoomTimingOptions {
   revealDurationMs?: number;
   resultDurationMs?: number;
   proposalResultDurationMs?: number;
+  /** Override the dealer-paced NPC turn for headless tavern tests. */
+  npcBallotDelayMs?: number;
 }
 
 export interface RoomLimits {
@@ -85,9 +89,6 @@ export class RoomManager {
       if (this.rooms.get(room.code) !== room || this.storageFailed) return;
       this.startTeamPhase(room);
       this.notifyRoomChanged(room.code);
-    },
-    changed: room => {
-      if (this.rooms.get(room.code) === room && !this.storageFailed) this.notifyRoomChanged(room.code);
     },
   });
 
@@ -131,7 +132,7 @@ export class RoomManager {
 
   roomCodeOf(playerId: string): string | null { return this.playerToRoom.get(playerId) ?? null; }
 
-  /** Drinks are kept out of the persistent match state. */
+  /** Fixtures and drinks belong to the live room, independent of the match save. */
   saloonAct(code: string, playerId: string, pos: { x: number; z: number } | undefined, op: SceneOp): SceneEcho {
     const room = this.requireRoom(code);
     const seat = room.players.findIndex(player => player.id === playerId && player.connected);
@@ -187,7 +188,7 @@ export class RoomManager {
       }
       for (const player of [...room.players]) if (!player.connected && !player.isAI) this.removeLobbyPlayer(room, player.id);
     } else {
-      if (room.night) this.nightEngine.resumeRestored(room, this.nightEngine.toSave(room)!.remaining);
+      if (room.night) this.nightEngine.resume(room);
       else if (timer) this.startPhaseTimer(room, timer.kind, timer.label, timer.durationMs, timer.speakerId, remainingMs);
       this.resolveOfflinePlayerActions(room);
     }
@@ -260,7 +261,7 @@ export class RoomManager {
       throw new Error("房间内已有同名玩家。");
     }
 
-    if (room.tableRules && room.players.length >= room.targetPlayerCount) {this.resizeTable(room, room.targetPlayerCount + 1);room.players.forEach(p=>p.ready=false);}
+    if (room.tableRules && room.players.length >= room.targetPlayerCount) {this.resizeTable(room, room.targetPlayerCount + 1);room.players.forEach(p=>p.ready=p.isAI);}
     const firstInVacant=!!room.tableRules&&!room.players.length;
     const player = this.createPlayer(safeName, firstInVacant, false, room.players.length, avatar);
     if(firstInVacant)room.hostId=player.id;
@@ -273,17 +274,20 @@ export class RoomManager {
   addAIPlayers(code: string, hostId: string, token: string, count: number): void {
     const room = this.requireAuthedRoom(code, hostId, token);
     this.assertHost(room, hostId);
-    if (room.tableRules) throw new Error("私人圆桌不使用 AI。");
-    if (room.phase !== "lobby") throw new Error("只能在大厅添加 AI。");
-    if (!Number.isInteger(count) || count < 1) throw new Error("AI 数量无效。");
-    if (room.players.length + count > room.targetPlayerCount) throw new Error("AI 数量会超过目标人数。");
+    if (room.phase !== "lobby") throw new Error("只能在大厅添加 NPC。");
+    if (!Number.isInteger(count) || count < 1) throw new Error("NPC 数量无效。");
+    if (room.players.length + count > room.targetPlayerCount) throw new Error("空座不足。");
 
     const names = new Set(room.players.map((player) => player.name.toLocaleLowerCase()));
     for (let i = 0; i < count; i += 1) {
       const availableNames = AI_NAMES.filter(name => !names.has(name.toLocaleLowerCase()));
       const name = availableNames[crypto.randomInt(availableNames.length)];
       names.add(name);
-      const aiPlayer = this.createPlayer(name, false, true, room.players.length);
+      // Prefer unused outfits, then distribute repeats evenly at larger tables.
+      const usage = AVATARS.map(id => room.players.filter(player => player.avatar === id).length);
+      const least = Math.min(...usage);
+      const outfits = AVATARS.filter((_, index) => usage[index] === least);
+      const aiPlayer = this.createPlayer(name, false, true, room.players.length, outfits[crypto.randomInt(outfits.length)]);
       room.players.push(aiPlayer);
       this.playerToRoom.set(aiPlayer.id, room.code);
     }
@@ -296,7 +300,7 @@ export class RoomManager {
     const normalizedTargetPlayerCount = this.normalizePlayerCount(targetPlayerCount);
     if (normalizedTargetPlayerCount < room.players.length) throw new Error("目标人数不能少于当前玩家数。");
     room.targetPlayerCount = normalizedTargetPlayerCount;
-    if(room.tableRules){this.resizeTable(room, normalizedTargetPlayerCount);room.players.forEach(p=>p.ready=false);}
+    if(room.tableRules){this.resizeTable(room, normalizedTargetPlayerCount);room.players.forEach(p=>p.ready=p.isAI);}
   }
 
   configureTable(code:string,id:string,token:string,r:TableProfile):void {
@@ -307,7 +311,7 @@ export class RoomManager {
     if(v.kind!=="custom"){const preset=profile(v.n,v.kind);v.roles=preset.roles;v.sizes=preset.sizes;v.fails=preset.fails;v.tiePass=preset.tiePass;v.leaderYes=preset.leaderYes;v.anyQuest=preset.anyQuest;v.rejection=preset.rejection;v.attempts=preset.attempts;v.seconds=preset.seconds;}
     // House rules still have to suit the roles actually seated at this table.
     v.house=settleHouse({roles:v.roles},v.house).active;
-    (room.profiles??={})[v.n]=structuredClone(v);room.tableRules=v;room.house=v.house;room.players.forEach(p=>p.ready=false);
+    (room.profiles??={})[v.n]=structuredClone(v);room.tableRules=v;room.house=v.house;room.players.forEach(p=>p.ready=p.isAI);
   }
 
   setPlayerAvatar(code: string, playerId: string, token: string, avatar: Avatar): void {
@@ -335,7 +339,7 @@ export class RoomManager {
   /** Once every guest still online has toasted the round, the table returns to the lobby. */
   private maybeRoundOver(room: RoomInternal): void {
     if (!room.tableRules || room.phase !== "result") return;
-    const down = room.players.filter(candidate => candidate.connected && !candidate.isHost);
+    const down = room.players.filter(candidate => candidate.connected && !candidate.isHost && !candidate.isAI);
     const host = room.players.find(candidate => candidate.id === room.hostId);
     if (!down.length || !host || !down.every(candidate => candidate.ready)) return;
     this.restartRoom(room.code, host.id, host.sessionToken);
@@ -365,6 +369,7 @@ export class RoomManager {
     this.recovery.reconnected(room);
     if(room.night)this.nightEngine.resume(room);
     if(room.tableRules)this.schedulePrivateLobbyExpiry(room);
+    if (connectedChanged && room.tableRules) this.simulateAI(code);
     return {
       result: { roomCode: room.code, playerId: player.id, sessionToken: player.sessionToken },
       connectedChanged,
@@ -513,7 +518,7 @@ export class RoomManager {
     }
   }
 
-  /** The raven's opening night: look at your card, bow, and answer when called. */
+  /** The bartender's opening night: look at your card, bow, and answer when called. */
   nightAct(code: string, playerId: string, token: string, action: "peek" | "bow" | "rise" | "lower"): boolean {
     const room = this.requireAuthedRoom(code, playerId, token);
     if (!room.tableRules || room.phase !== "reveal" || !room.night) throw new Error("现在没有在入夜仪式中。");
@@ -560,6 +565,8 @@ export class RoomManager {
   restartRoom(code: string, playerId: string, token: string): void {
     const room = this.requireAuthedRoom(code, playerId, token);
     this.assertHost(room, playerId);
+    // A host can also reset during the short pause before the assassin is revealed.
+    if (!room.victoryCredited && lockedEvilWin(room) && room.phase !== "result") this.tallyMatch(room, "evil");
     this.clearTimer(room);
     this.clearAISimulation(room);
     if (room.night) this.nightEngine.cancel(room);
@@ -575,11 +582,11 @@ export class RoomManager {
       if(room.tableRules)player.lobbyOfflineSince=player.connected?null:(enteringLobby?now:player.lobbyOfflineSince??now);
     });
     this.resetGameProgress(room);
+    room.saloon?.clearCups();
     if(room.tableRules)this.schedulePrivateLobbyExpiry(room);
   }
 
   private resetGameProgress(room: RoomInternal): void {
-    room.saloon?.clearCups();
     room.leaderIndex = 0;
     room.questIndex = 0;
     room.rejectCount = 0;
@@ -591,6 +598,7 @@ export class RoomManager {
     room.winner = null;
     room.winnerReason = "";
     room.winnerDetails = undefined;
+    room.victoryCredited = undefined;
     room.completedAt = null;
     room.speechOrder = [];
     room.speechIndex = 0;
@@ -717,6 +725,13 @@ export class RoomManager {
     });
     if (!decision) return;
 
+    if (room.tableRules) {
+      // Rebuild from the tally alone. Neither seat order nor submission order
+      // is part of the shuffle, and all views and reconnects reuse this draw.
+      const cards = Array.from({ length: decision.history.team.length },
+        (_, i) => i < decision.fails ? "fail" as const : "success" as const);
+      decision.history.cards = shuffle(cards, this.random);
+    }
     if (decision.questFailed) room.score.fail += 1;
     else room.score.success += 1;
     room.history.push(decision.history);
@@ -727,7 +742,8 @@ export class RoomManager {
     this.clearTimer(room);
     room.rejectCount = 0;
     room.phase = "missionResult";
-    this.startPhaseTimer(room, "missionResult", "任务结果", this.timing.resultDurationMs ?? MISSION_RESULT_DURATION_MS);
+    const duration = room.tableRules ? missionResultDuration(decision.history.team.length) : MISSION_RESULT_DURATION_MS;
+    this.startPhaseTimer(room, "missionResult", "任务结果", this.timing.resultDurationMs ?? duration);
   }
 
   chooseAssassinTarget(code: string, playerId: string, token: string, targetId: string): void {
@@ -774,6 +790,12 @@ export class RoomManager {
     }
     this.clearAISimulation(room);
     room.phase = "assassin";
+    // Only reveal changes to each side's score once the evil seats are public.
+    // At a private table the host can restart without waiting for this last shot.
+    if (lockedEvilWin(room) && !room.victoryCredited) {
+      this.tallyMatch(room, "evil");
+      room.victoryCredited = true;
+    }
     if (room.tableRules) room.gun = { holder: assassin.id, early: false };
     this.startPhaseTimer(room, "assassin", "藏锋者讨论与刺杀", ASSASSINATION_DURATION_MS);
   }
@@ -805,7 +827,7 @@ export class RoomManager {
     }
   }
 
-  private createPlayer(name: string, isHost: boolean, isAI: boolean, position: number, avatar = AVATARS[position]): PlayerInternal {
+  private createPlayer(name: string, isHost: boolean, isAI: boolean, position: number, avatar: Avatar = DEFAULT_AVATAR): PlayerInternal {
     const safeName = this.normalizePlayerName(name);
     return {
       id: randomId("p"),
@@ -868,8 +890,13 @@ export class RoomManager {
 
     // AI seats cannot host, so a lobby without any human player is closed.
     if (!room.players.some((candidate) => !candidate.isAI)) {
-      if(automatic&&this.fixedTable&&room.tableRules&&room.players.length===0){
+      if(automatic&&this.fixedTable&&room.tableRules){
         // The automatic timeout frees every seat, not the private table's saved per-size settings.
+        for (const bot of room.players) {
+          this.playerToRoom.delete(bot.id);
+          room.saloon?.drop(bot.id);
+        }
+        room.players = [];
         room.hostId="";room.leaderIndex=0;room.idleSince=null;return room.code;
       }
       this.clearPrivateLobbyExpiry(room.code);
@@ -935,7 +962,25 @@ export class RoomManager {
     room.leaderIndex = room.tableRules?(room.leaderIndex+1)%room.players.length:findNextLeaderIndex(room.players, room.leaderIndex);
   }
 
+  private tallyMatch(room: RoomInternal, winner: Winner, bonusOnly = false): void {
+    for (const player of room.players) {
+      if (!player.role) continue;
+      const won = ROLE_DEFS[player.role].side === winner;
+      if (!won && bonusOnly) continue;
+      const tally = player.record ??= { wins: 0, losses: 0 };
+      if (won) tally.wins++;
+      else tally.losses++;
+    }
+  }
+
   private endGame(room: RoomInternal, winner: Winner, reason: string, details: WinnerDetails): void {
+    if (room.phase === "result") return;
+    if (!room.victoryCredited) this.tallyMatch(room, winner);
+    room.victoryCredited = undefined;
+    if ((details.kind === "missionFailure" || details.kind === "vetoLoss") &&
+        room.players.some(player => player.id === details.targetPlayerId && player.role === "merlin")) {
+      this.tallyMatch(room, "evil", true);
+    }
     this.recovery.cancel(room);
     this.clearTimer(room);
     this.clearAISimulation(room);
@@ -944,7 +989,7 @@ export class RoomManager {
     room.winnerReason = reason;
     room.winnerDetails = details;
     room.phase = "result";
-    room.players.forEach(player => { if (!player.isHost) player.ready = false; });
+    room.players.forEach(player => { if (!player.isHost) player.ready = player.isAI; });
     room.phaseId = `phase_${randomBytes(16).toString("hex")}`;
     room.completedAt = Date.now();
   }
@@ -1043,10 +1088,9 @@ export class RoomManager {
 
     if (kind === "assassin" && room.phase === "assassin") {
       const assassin = room.players.find(player => player.role === "assassin" && player.isAI && player.connected);
-      const targets = room.players.filter(player => player.role && ROLE_DEFS[player.role].side === "good");
-      if (assassin && targets.length) {
-        const target = targets[crypto.randomInt(targets.length)];
-        this.chooseAssassinTarget(code, assassin.id, assassin.sessionToken, target.id);
+      if (assassin) {
+        const target = npcTarget(publicRoomState(room), this.random);
+        this.chooseAssassinTarget(code, assassin.id, assassin.sessionToken, target);
       } else {
         this.finishAssassination(room, "assassinTimeout");
       }
@@ -1177,12 +1221,15 @@ export class RoomManager {
   simulateAI(code: string): void {
     if (this.storageFailed || this.getRoom(code)?.recovery) return;
     scheduleRoomAI(code, {
+      npcBallotDelayMs: this.timing.npcBallotDelayMs,
       random: this.random,
       getRoom: value => this.getRoom(value),
       proposeTeam: (...args) => this.proposeTeam(...args),
       submitVote: (...args) => this.submitVote(...args),
       submitMission: (...args) => this.submitMission(...args),
       endSpeech: (...args) => this.endSpeech(...args),
+      nightAct: (...args) => this.nightAct(...args),
+      shoot: (...args) => this.chooseAssassinTarget(...args),
       notifyRoomChanged: value => this.notifyRoomChanged(value),
     });
   }

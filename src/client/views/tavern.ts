@@ -3,7 +3,7 @@ import { icon } from "../icons";
 
 export function tavernControls(): string {
   return `<div class="inn-controls" data-render-key="tavern-controls" aria-label="酒馆互动">
-    <div class="inn-stick" data-stick role="group" aria-label="全向移动摇杆" title="拖动摇杆移动，推得越远走得越快">
+    <div class="inn-stick" data-stick role="group" aria-label="全向移动摇杆，触屏可在左半屏拖动" title="拖动摇杆移动，触屏可在左半屏起手，推得越远走得越快">
       <i aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3 19 13 29 16 19 19 16 29 13 19 3 16 13 13Z"/></svg></i>
     </div>
     <div class="inn-tricks">

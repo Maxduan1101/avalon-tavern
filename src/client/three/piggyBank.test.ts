@@ -1,0 +1,48 @@
+import * as T from "three";
+import { describe, expect, it } from "vitest";
+import type { PlayerPublic } from "../../shared/game";
+import { Actor, costume } from "./actor";
+import { disposeAssets } from "./batch";
+import { PiggyBank } from "./piggyBank";
+
+describe("the piggy bank", () => {
+  it("uses two shared meshes, follows jumps and caps both columns without changing the record", () => {
+    const bank = new PiggyBank();
+    const [gold, pink] = bank.root.children as T.InstancedMesh[];
+    const actor = new Actor(costume("moss"));
+    const seats = new Map([["a", { actor, avatar: "moss" as const }]]);
+    const player: PlayerPublic = { id:"a", position:0, isHost:false, connected:true, ready:false, name:"A" };
+    const camera = new T.PerspectiveCamera(62, 1.6);
+    camera.position.set(0, 2.6, 5);
+    camera.updateMatrixWorld();
+    const update = () => bank.update([player], seats, camera, 1600);
+    const base = new T.Matrix4(), next = new T.Matrix4();
+    actor.animate(1600, .02, 0, false, 0, 0, 0, 0);
+    update();
+    expect(bank.root.children).toHaveLength(2);
+    expect([gold.count, pink.count]).toEqual([0, 0]);
+    player.record = { wins: 10, losses: 1 };
+    update();
+    expect([gold.count, pink.count]).toEqual([3, 1]);
+    expect(player.record.wins).toBe(10);
+    bank.update([player], seats, camera, 1600, .29);
+    gold.getMatrixAt(2, next);
+    const tip = new T.Vector3(0, .223, 0).applyMatrix4(next).project(camera);
+    expect(tip.y).toBeLessThan(.29);
+    update();
+    gold.getMatrixAt(0, base); gold.getMatrixAt(1, next);
+    expect(next.elements[13]).toBeGreaterThan(base.elements[13]);
+    actor.root.position.y += .5;
+    update();
+    gold.getMatrixAt(0, next);
+    expect(next.elements[13] - base.elements[13]).toBeCloseTo(.5);
+    player.record = { wins: 0, losses: 50 };
+    update();
+    expect([gold.count, pink.count]).toEqual([0, 3]);
+    actor.root.visible = false;
+    update();
+    expect([gold.visible, pink.visible]).toEqual([false, false]);
+    actor.dispose();
+    disposeAssets(bank.root);
+  });
+});

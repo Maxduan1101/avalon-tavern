@@ -17,18 +17,18 @@ interface MutationCase {
   simulate?: boolean;
 }
 const mutations: MutationCase[] = [
-  { event: "room:create", method: "createRoom", args: ["Host", 6, "cat"], result: joined, run: (s, tx) => s.createRoom("Host", 6, tx, "cat") },
-  { event: "room:join", method: "joinRoom", args: [code, "Guest", "shark"], result: joined, run: (s, tx) => s.joinRoom(code, "Guest", tx, "shark") },
+  { event: "room:create", method: "createRoom", args: ["Host", 6, "moss"], result: joined, run: (s, tx) => s.createRoom("Host", 6, tx, "moss") },
+  { event: "room:join", method: "joinRoom", args: [code, "Guest", "kid"], result: joined, run: (s, tx) => s.joinRoom(code, "Guest", tx, "kid") },
   { event: "room:addAI", method: "addAIPlayers", args: [...auth, 4], run: (s, tx) => s.addAIPlayers(...auth, 4, tx) },
   { event: "room:setPlayerCount", method: "setTargetPlayerCount", args: [...auth, 6], run: (s, tx) => s.setTargetPlayerCount(...auth, 6, tx) },
-  { event: "player:avatar", method: "setPlayerAvatar", args: [...auth, "pig"], run: (s, tx) => s.setPlayerAvatar(...auth, "pig", tx) },
+  { event: "player:avatar", method: "setPlayerAvatar", args: [...auth, "penguin"], run: (s, tx) => s.setPlayerAvatar(...auth, "penguin", tx) },
   { event: "player:setReady", method: "setPlayerReady", args: [...auth, false], run: (s, tx) => s.setPlayerReady(...auth, false, tx) },
   { event: "room:start", method: "startRoom", args: [...auth], simulate: true, run: (s, tx) => s.startRoom(...auth, tx) },
   { event: "player:kick", method: "kickPlayer", args: [...auth, "p_2"], result: removed, run: (s, tx) => s.kickPlayer(...auth, "p_2", tx) },
   { event: "room:dissolve", method: "dissolveRoom", args: [...auth], result: [removed], run: (s, tx) => s.dissolveRoom(...auth, tx) },
   { event: "room:restart", method: "restartRoom", args: [...auth], run: (s, tx) => s.restartRoom(...auth, tx) },
   { event: "room:leave", method: "leaveRoom", args: [...auth], result: code, simulate: true, run: (s, tx) => s.leaveRoom(...auth, tx) },
-  { event: "night:act", method: "nightAct", args: [...auth, "peek"], run: (s, tx) => s.nightAct(...auth, "peek", tx) },
+  { event: "night:act", method: "nightAct", args: [...auth, "peek"], simulate: true, run: (s, tx) => s.nightAct(...auth, "peek", tx) },
   { event: "team:propose", method: "proposeTeam", args: [...auth, ["p_1", "p_2"], 3], simulate: true, run: (s, tx) => s.proposeTeam(...auth, ["p_1", "p_2"], 3, tx) },
   { event: "team:withdraw", method: "withdrawTeam", args: [...auth], simulate: true, run: (s, tx) => s.withdrawTeam(...auth, tx) },
   { event: "vote:submit", method: "submitVote", args: [...auth, false], simulate: true, run: (s, tx) => s.submitVote(...auth, false, tx) },

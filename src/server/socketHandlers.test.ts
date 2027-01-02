@@ -1,9 +1,11 @@
+import { seal } from "./drinkBook";
 import http from "node:http";
 import crypto from "node:crypto";
 import { Server } from "socket.io";
 import { io as createClient, type Socket as ClientSocket } from "socket.io-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BAR, toUnit } from "../shared/floorPlan";
+import { FRONT_DOOR, MAIN_SWITCH } from "../shared/fixtures";
 import type { PrivatePlayerState, PublicRoomState } from "../shared/game";
 import { SCENE_COOLDOWN_MS } from "../shared/saloon";
 import { restoreView, type TableFrame, type TableView } from "../shared/tableFrame";
@@ -47,21 +49,33 @@ afterEach(async () => {
 });
 
 describe("Tavern appearance and live actions", () => {
+  it("defaults unspecified hosts and guests to penguin and broadcasts a switch to snowcat", async () => {
+    const host = await connectClient(), guest = await connectClient();
+    const states = trackRoomStates(host);
+    const { roomCode } = authFrom(await emitAck(host, "room:create", { name: "Host" }));
+    const peer = authFrom(await emitAck(guest, "room:join", { name: "Guest", roomCode }));
+    const before = await states.waitFor(state => state.players.length === 2);
+    expect(before.players.map(player => player.avatar)).toEqual(["penguin", "penguin"]);
+    expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "snowcat" })).toEqual({ ok: true });
+    const after = await states.waitFor(state => state.players[1]?.avatar === "snowcat");
+    expect(after.players.map(player => player.avatar)).toEqual(["penguin", "snowcat"]);
+  });
+
   it("shares each player's chosen avatar and preserves readiness and phase on changes", async () => {
     const host = await connectClient(), guest = await connectClient();
     const states = trackRoomStates(host);
-    const auth = authFrom(await emitAck(host, "room:create", { name: "Host", avatar: "owl" }));
-    const peer = authFrom(await emitAck(guest, "room:join", { name: "Guest", roomCode: auth.roomCode, avatar: "dog" }));
+    const auth = authFrom(await emitAck(host, "room:create", { name: "Host", avatar: "ice" }));
+    const peer = authFrom(await emitAck(guest, "room:join", { name: "Guest", roomCode: auth.roomCode, avatar: "kid" }));
     await emitAck(guest, "player:setReady", { ...peer, ready: true });
     const before = await states.waitFor(state => state.players[1]?.ready);
-    expect(before.players.map(player => player.avatar)).toEqual(["owl", "dog"]);
-    expect(await emitAck(host, "player:avatar", { ...peer, avatar: "cat" })).toMatchObject({ ok: false });
+    expect(before.players.map(player => player.avatar)).toEqual(["ice", "kid"]);
+    expect(await emitAck(host, "player:avatar", { ...peer, avatar: "moss" })).toMatchObject({ ok: false });
     expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "invalid" })).toMatchObject({ ok: false });
-    expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "pig" })).toEqual({ ok: true });
-    const after = await states.waitFor(state => state.players[1]?.avatar === "pig");
+    expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "penguin" })).toEqual({ ok: true });
+    const after = await states.waitFor(state => state.players[1]?.avatar === "penguin");
     expect(after.players[1].ready).toBe(true);
     expect(after.phaseId).toBe(before.phaseId);
-    expect(after.players[0].avatar).toBe("owl");
+    expect(after.players[0].avatar).toBe("ice");
   });
 
   it("keeps gestures and motion scoped to the table and the bound player, with independent rate limits", async () => {
@@ -139,7 +153,7 @@ describe("Tavern appearance and live actions", () => {
   it("lets ten players move on one IP without consuming the budget for gameplay", async () => {
     const { sockets, auths, roomCode } = await createStartedClients(10);
     const state = runtime.rooms.getPublicState(roomCode);
-    expect(await emitAck(sockets[0], "player:avatar", { ...auths[0], avatar: "pig" })).toMatchObject({ ok: false, code: "WRONG_PHASE" });
+    expect(await emitAck(sockets[0], "player:avatar", { ...auths[0], avatar: "penguin" })).toMatchObject({ ok: false, code: "WRONG_PHASE" });
     const pose = { x: 0.5, y: 0.5, jump: false, seated: false };
     const acknowledgements = await Promise.all(sockets.flatMap((socket, i) =>
       Array.from({ length: 15 }, () => emitAck(socket, "player:move", { ...auths[i], ...pose }))));
@@ -165,6 +179,63 @@ describe("Lean socket protocol", () => {
     return { room: runtime.rooms.getPublicState(roomCode), personal: runtime.rooms.getPrivateState(roomCode, playerId) };
   }
 
+  it("checks fixture reach during a walk and broadcasts a single change to this room only", async () => {
+    const host = await leanClient(), guest = await leanClient(), other = await leanClient();
+    const { roomCode, playerId } = authFrom(await emitAck(host, "room:create", { name: "Host" }));
+    await emitAck(guest, "room:join", { roomCode, name: "Guest" });
+    const open = { op: "fixture", id: FRONT_DOOR.id, on: true };
+    expect(await emitAck(other, "s", open)).toMatchObject({ ok: false, code: "SESSION_INVALID" });
+    const outside = authFrom(await emitAck(other, "room:create", { name: "Elsewhere" }));
+    const frames = watchFrames(host);
+    const events = [host, guest, other].map(socket => {
+      const received: unknown[] = [];
+      socket.on("table:scene", echo => received.push(echo));
+      return received;
+    });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const visit = encodeWalk({ ...toUnit(0, 5), seated: false, jump: false,
+      route: { ...toUnit(FRONT_DOOR.x, FRONT_DOOR.z - 1), ms: 1500 } });
+    expect(await emitAck(host, "s", open)).toMatchObject({ ok: false, code: "NOT_AUTHORIZED" });
+    expect(await host.timeout(1000).emitWithAck("m", visit)).toEqual({ ok: true });
+    now += 500;
+    expect(await emitAck(host, "s", open)).toMatchObject({ ok: false, code: "NOT_AUTHORIZED" });
+    now += 1000;
+    expect(await emitAck(host, "s", { ...open, playerId })).toMatchObject({ ok: false });
+    expect(await host.timeout(1000).emitWithAck("s", open, playerId)).toMatchObject({ ok: false });
+    expect(await emitAck(host, "s", open)).toEqual({ ok: true });
+    now += SCENE_COOLDOWN_MS;
+    expect(await emitAck(host, "s", open)).toMatchObject({ ok: false, code: "REQUEST_CONFLICT" });
+    await Promise.all([guest, other].map(peer => emitAck(peer, "clock:sync", {})));
+    const echo = { k: "fixture", id: open.id, on: true, playerId };
+    expect(events).toEqual([[echo], [echo], []]);
+    expect(frames).toHaveLength(0);
+    expect(runtime.rooms.getPublicState(roomCode).scene).toEqual({ revision: 1, cups: {}, fixtures: [MAIN_SWITCH.id, open.id] });
+    expect(runtime.rooms.getPublicState(outside.roomCode).scene).toEqual({ revision: 0, cups: {} });
+  });
+
+  it("restores all-off lighting on late join, sync and socket replacement and revokes the old socket", async () => {
+    const host = await leanClient(), guest = await leanClient(), replacement = await leanClient();
+    const auth = authFrom(await emitAck(host, "room:create", { name: "Host" }));
+    const off = { op: "fixture", id: MAIN_SWITCH.id, on: false };
+    const pose = encodeWalk({ ...toUnit(MAIN_SWITCH.x, MAIN_SWITCH.z - 1), seated: false, jump: false });
+    expect(await host.timeout(1000).emitWithAck("m", pose)).toEqual({ ok: true });
+    expect(await emitAck(host, "s", off)).toEqual({ ok: true });
+    const frames = watchFrames(guest), fresh = watchFrames(replacement);
+    const peer = authFrom(await emitAck(guest, "room:join", { name: "Late", roomCode: auth.roomCode }));
+    expect(await emitAck(guest, "room:sync", peer)).toEqual({ ok: true });
+    expect(await emitAck(replacement, "room:rejoin", auth)).toMatchObject({ ok: true });
+    expect(frames).toHaveLength(2);
+    expect(fresh).toHaveLength(1);
+    for (const frame of [...frames, ...fresh]) {
+      expect(frame).toMatchObject({ room: { scene: { fixtures: [], revision: 1 } } });
+    }
+    expect(await emitAck(host, "s", { ...off, on: true })).toMatchObject({ ok: false, code: "SESSION_INVALID" });
+    expect(await emitAck(replacement, "room:restart", auth)).toEqual({ ok: true });
+    expect(runtime.rooms.getPublicState(auth.roomCode).scene?.fixtures).toEqual([]);
+    expect(await emitAck(replacement, "s", { ...off, on: true })).toMatchObject({ ok: false, code: "NOT_AUTHORIZED" });
+  });
+
   it("syncs each pour once at both ends of the bar and preserves the full glass on return to a seat", async () => {
     const host = await leanClient(), guest = await leanClient();
     const auth = authFrom(await emitAck(host, "room:create", { name: "Host" }));
@@ -184,7 +255,7 @@ describe("Lean socket protocol", () => {
     expect(await host.timeout(1000).emitWithAck("m", encodeWalk(west))).toEqual({ ok: true });
     expect(await emitAck(guest, "player:move", { ...peer, ...east })).toEqual({ ok: true });
     expect(await pour(guest, 0)).toEqual({ ok: true });
-    const cup = { mix: [1, 4, 2], left: 4 };
+    const cup = { mix: [1, 4, 2], left: 4, seal:seal([1,4,2]) };
     for (const measure of cup.mix) {
       expect(await pour(host, measure)).toEqual({ ok: true });
       now += SCENE_COOLDOWN_MS;
@@ -213,6 +284,7 @@ describe("Lean socket protocol", () => {
     expect(frames).toEqual([snapshot(auth)]);
     const peer = authFrom(await emitAck(guest, "room:join", { roomCode: auth.roomCode, name: "Guest", avatar: "pig" }));
     expect(guestFrames).toEqual([snapshot(peer)]);
+    expect(guestFrames[0]).toMatchObject({ room: { players: [{ avatar: "ice" }, { avatar: "moss" }] } });
     expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "twin" })).toEqual({ ok: true });
     expect(await emitAck(guest, "player:setReady", { ...peer, ready: true })).toEqual({ ok: true });
     const expected = snapshot(auth);
@@ -220,7 +292,7 @@ describe("Lean socket protocol", () => {
     expect(legacy).not.toHaveBeenCalled();
     expect(frames).toHaveLength(4);
     expect(frames[1]).toMatchObject({ base: frames[0].room.revision, room: { players: guestFrames[0].room.players } });
-    for (const [i, change] of [[2, { avatar: "twin" }], [3, { ready: true }]] as const) {
+    for (const [i, change] of [[2, { avatar: "penguin" }], [3, { ready: true }]] as const) {
       expect(frames[i]).toMatchObject({ base: frames[i - 1].room.revision, seats: [[1, change]] });
       expect(frames[i].room).not.toHaveProperty("players");
     }
@@ -235,8 +307,8 @@ describe("Lean socket protocol", () => {
   it("replaces the baseline on sync and rejoin, revoking compact commands on the old socket", async () => {
     const first = await leanClient(), replacement = await leanClient();
     const frames = watchFrames(first), fresh = watchFrames(replacement);
-    const auth = authFrom(await emitAck(first, "room:create", { name: "Host", avatar: "frog" }));
-    expect(await emitAck(first, "player:avatar", { ...auth, avatar: "fox" })).toEqual({ ok: true });
+    const auth = authFrom(await emitAck(first, "room:create", { name: "Host", avatar: "phone" }));
+    expect(await emitAck(first, "player:avatar", { ...auth, avatar: "bun" })).toEqual({ ok: true });
     expect(frames.at(-1)).toHaveProperty("base");
     expect(await emitAck(first, "room:sync", auth)).toEqual({ ok: true });
     expect(frames.at(-1)).toEqual(snapshot(auth));
@@ -245,8 +317,8 @@ describe("Lean socket protocol", () => {
     expect(await first.timeout(1000).emitWithAck("m", [100, 300, 0])).toMatchObject({ ok: false });
     expect(await emitAck(first, "g", { gesture: "fart" })).toMatchObject({ ok: false });
     expect(await emitAck(replacement, "g", { gesture: "fart" })).toEqual({ ok: true });
-    expect(await emitAck(replacement, "player:avatar", { ...auth, avatar: "owl" })).toEqual({ ok: true });
-    expect(fresh[1]).toMatchObject({ base: fresh[0].room.revision, seats: [[0, { avatar: "owl" }]] });
+    expect(await emitAck(replacement, "player:avatar", { ...auth, avatar: "ice" })).toEqual({ ok: true });
+    expect(fresh[1]).toMatchObject({ base: fresh[0].room.revision, seats: [[0, { avatar: "ice" }]] });
     await emitAck(first, "clock:sync", {});
     expect(frames).toHaveLength(3);
   });
@@ -299,7 +371,7 @@ describe("Lean socket protocol", () => {
       expect(await emitAck(socket, "g", { gesture: "fart" })).toMatchObject({ ok: false });
     }
     const peer = authFrom(await emitAck(guest, "room:join", { roomCode: auth.roomCode, name: "Guest" }));
-    expect(await emitAck(guest, "player:avatar", { ...auth, avatar: "fox" })).toMatchObject({ ok: false });
+    expect(await emitAck(guest, "player:avatar", { ...auth, avatar: "bun" })).toMatchObject({ ok: false });
     // Unknown flags, seated routes, bad coordinates, invalid times and extra fields.
     for (const packet of [[...pose, auth.playerId], [0, 0, 4], [250, 500, 5, 750, 250, 215],
       [1001, 0, 0], [250, 500, 13, 750, 250, 215], [0, .5, 0],
@@ -323,7 +395,7 @@ describe("Socket lobby state synchronization", () => {
     expect(await client.timeout(1000).emitWithAck("room:create", { name: "Legacy" })).toMatchObject({ ok: false, code: "PROTOCOL_MISMATCH" });
     expect(runtime.rooms.roomCodes()).toEqual([]);
     const time = await client.timeout(1000).emitWithAck("clock:sync", {});
-    expect(time).toMatchObject({ ok: true, protocolVersion: 3 });
+    expect(time).toMatchObject({ ok: true, protocolVersion: 4 });
     expect(time.serverSentAt).toBeGreaterThanOrEqual(time.serverReceivedAt);
   });
 

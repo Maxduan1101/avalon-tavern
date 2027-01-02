@@ -1,24 +1,52 @@
 import * as T from "three";
+import { TABLE } from "../../shared/floorPlan";
 import type { Avatar, Gesture } from "../../shared/tavern";
-import { makeTail } from "./tail";
 import { makeHead } from "./heads";
-import { dressCozy } from "./cozyHeads";
-import { dressStreet } from "./streetHeads";
+import { blushBody } from "./blush";
+import { bindBlush } from "./blushRig";
+import { roseBody } from "./roseOutfit";
+import { bunBody, gripLoop } from "./bunOutfit";
+import { CatWalk, handLoop } from "./catWalk";
+import { makeTabby } from "./tabby";
+import { streetBody } from "./streetHeads";
 import { fumoBody } from "./fumo";
-import { animateHair, mikuBody } from "./miku";
+import { penguinBody, penguinTail } from "./penguin";
+import { snowcatBody, snowcatTail } from "./snowcat";
+import { herbBasket, mossBody, mossTail } from "./moss";
 import { batch } from "./batch";
 
-const dye: Record<Exclude<Avatar, "ice" | "twin">, [number, number, number]> = {
-  moss:[0x252432,0x729844,0x201f2b], bun:[0xb0b6d9,0xe7e7f7,0xffdfcb],
-  kid:[0x426292,0x284470,0xffc299], phone:[0xf2f1ef,0xd2d7e0,0xffd3b4],
-  pig: [0xab233a,0xffdd91,0xffac97], frog: [0x105c56,0xfdb83c,0x8ec947],
-  cat: [0x543c94,0x55e4d4,0x383246], fox: [0x195266,0xffb02c,0x502b28],
-  panda: [0x944038,0xe9c068,0x262436], rabbit: [0xb94261,0xffe1a0,0xffeee3],
-  shark: [0x21436a,0xe53421,0x528bc4], owl: [0x3e664a,0xfebe49,0xb56732],
-  dog: [0x254574,0xe23622,0xe8ac52], goat: [0x285c65,0xc86b26,0x463539],
+// Half-widths in world units including idle sway and the projecting brim or ears.
+// The narrower costumes fit inside even the smallest seat sector.
+const span: Partial<Record<Avatar, number>> = {
+  moss: 1.091, kid: 1.16, penguin: .98, snowcat: 1.157,
 };
-const ball = new T.SphereGeometry(1,20,14), gem = new T.OctahedronGeometry(), stud = new T.SphereGeometry(1,9,6), disc = new T.CylinderGeometry(1,1,1,24);
-const dark = 0x321e25, gold = 0xffbf48;
+// The sole has a rounded tread and a nearly flat leather welt. Project both
+// after the knee bends, accounting for the longer leg above the shoe.
+const soleAxis=new T.Vector3(), inverse=new T.Quaternion();
+function bootReach(leg:T.Group,foot:T.Group) {
+  soleAxis.set(0,1,0).applyQuaternion(inverse.copy(leg.quaternion).invert()).multiply(leg.scale);
+  const shin=-foot.position.y*soleAxis.y;
+  const {x,y,z}=soleAxis.applyQuaternion(inverse.copy(foot.quaternion).invert());
+  return shin-.056*z+Math.max(.44*y+Math.hypot(.119*x,.038*y,.196*z),
+    .461*y+Math.hypot(.107*x,.172*z),.45*y+Math.hypot(.119*x,.195*z));
+}
+
+const ball = new T.SphereGeometry(1,20,14);
+
+// At the top of a sip the near lip of the glass meets the mouth. Fit the
+// elbow as well as the shoulder so the forearm clears the costume.
+// [shoulder offset xyz, upper arm xyz, forearm xz] in joint space.
+const sipPose: Record<Avatar, [number,number,number,number,number,number,number,number]> = {
+  moss:    [-.046, .055, .148, -1.56, -.56, .16, -.42,-.09],
+  blush:   [-.064, .022, .124,-1.652,-.188,-.085,-.21, .06],
+  rose:    [-.071,-.064, .001, -1.24, -.32, .28,-1.18,-.37],
+  bun:     [-.035,-.136, .007, -1.24, -.32, .28,-1.18,-.37],
+  kid:     [-.055, .054, .259, -1.56, -.48, .2,  -.34,-.09],
+  phone:   [-.059, .037, .197, -1.56, -.48, .2,  -.18,-.09],
+  ice:     [-.05,  .018, .152, -1.52, -.52, .16, -.18,-.09],
+  snowcat: [-.064, .036, .347,-1.662, -.39,-.085,-.21, .06],
+  penguin: [-.13,  .153, .411,-1.968,-.367,-.085,-.21, .06],
+};
 
 // Joint-local coordinates keep the weave fixed to each moving sleeve. Fade
 // individual threads out before they become smaller than two screen pixels.
@@ -51,117 +79,80 @@ headFinish.onBeforeCompile = shader => {
   `);
 };
 
-function part(g:T.Group, color:number, x:number,y:number,z:number, w:number,h:number,d:number, shape:T.BufferGeometry=ball) {
-  const p = new T.Mesh(shape,new T.MeshStandardMaterial({color,metalness:color===gold?.35:0}));
-  p.scale.set(w,h,d);
-  p.position.set(x,y,z);
-  g.add(p);
-  return p;
-}
-
-
 /** Table manners layered over the ordinary walk/sit animation. */
 export type TablePose = "bow" | "raise" | "card" | "drink" | "gun" | "slump";
 
-function body(avatar: Exclude<Avatar, "ice" | "twin">) {
-  const [cloth,trim,fur] = dye[avatar];
-  const coat = new T.Group();
-  part(coat,cloth,0,1.06,0,.424,.455,.349);
-  const human = ["kid","phone","bun"].includes(avatar);
-  if (avatar==="kid" || avatar==="phone") dressStreet(coat,avatar);
-  else if (avatar==="moss" || avatar==="bun") dressCozy(coat,avatar);
-  else {
-    part(coat,trim,0,1.36,0,.441,.148,.372);
-    part(coat,dark,0,.869,0,.41,.122,.34,disc);
-    part(coat,gold,0,.869,.334,.098,.072,.036);
-    part(coat,gold,0,1.285,.368,.094,.1,.051);
-    part(coat,0x20c3b4,0,1.285,.408,.058,.063,.031);
-    for(const y of [1.02,1.13]) part(coat,gold,0,y,.35,.033,.032,.017);
-    for (const s of [-1,1]) {
-      part(coat,cloth,.188*s,1.011,-.304,.267,.419,.145).rotation.z=s*.21;
-      part(coat,trim,.177*s,1.184,-.387,.051,.258,.065).rotation.z=s*.51;
-    }
-    // Distinct collar silhouettes are still legible at the far side of a full table.
-    for (const s of [-1,1]) {
-      const cape=avatar==="pig" || avatar==="goat";
-      if(cape) {
-        for(let i=0;i<6;i++){
-          const a=i*.28+.21;
-          part(coat,0xffe6c2,s*.444*Math.sin(a),1.262+.063*i/5, .354*Math.cos(a),.097,.094,.098,stud);
-        }
-        for(let i=0;i<3;i++)part(coat,gold,s*(.11+i*.076),1.109+i*.031,.335-.046*i,.024,.021,.026,stud);
-      } else if(avatar==="cat" || avatar==="owl" || avatar==="rabbit"){
-        part(coat,trim,s*.143,1.259,.352,.117,.089,.039).rotation.z=s*.34;
-        part(coat,trim,s*.102,1.159,.359,.046,.088,.025).rotation.z=s*.6;
-        part(coat,gold,s*.252,1.015,.291,.033,.052,.019,gem);
-      } else {
-        part(coat,trim,s*.177,1.225,.292,.172,.068,.072).rotation.z=s*.53;
-        part(coat,gold,s*.326,1.318,.132,.144,.062,.148);
-        part(coat,0xf7dab6,s*.217,.879,.283,.031,.082,.019);
-      }
-      part(coat,gold,s*.133,.732,.287,.034,.046,.026,gem);
-      part(coat,trim,s*.16,.752,.237,.179,.024,.074).rotation.y=s*.38;
-    }
-    part(coat,0xaf3c1c,0,.866,.366,.047,.044,.011,gem);
+type Outfit = {
+  coat:T.Group; sleeve:T.Group; hand:T.Group; thigh:T.Group; boot:T.Group;
+  sockFlower?:T.Group; skirt?:T.Mesh; phone?:T.Group; curledTail?:T.Group; basket?:T.Group; kitten?:T.Group; purse?:T.Group; strap?:T.Group; loop?:T.Group;
+};
+
+function body(avatar:Avatar): Outfit {
+  switch (avatar) {
+    case "ice": return fumoBody();
+    case "penguin": return penguinBody();
+    case "snowcat": return snowcatBody();
+    case "moss": return {...mossBody(), basket: batch(herbBasket())};
+    case "blush": return blushBody();
+    case "rose": return roseBody();
+    case "bun": return { ...bunBody(), kitten: makeTabby(), loop: handLoop() };
+    case "kid":
+    case "phone": return streetBody(avatar);
   }
-  const sleeve = new T.Group(), mitten = new T.Group();
-  part(sleeve,cloth,0,-.148,0,.164,.255,.166);
-  part(sleeve,trim,0,-.242,0,.162,.035,.162,disc);
-  part(mitten,cloth,0,-.052,0,.146,.128,.148);
-  part(mitten,trim,0,-.108,0,.16,.104,.16,disc);
-  if (!human) part(mitten,gold,0,-.07,0,.165,.024,.165,disc);
-  if (avatar==="bun") {
-    part(mitten,cloth,0,-.181,0,.188,.17,.187);
-    part(mitten,trim,0,-.276,0,.171,.059,.17,disc);
-  }
-  part(mitten,fur,0,-.232,.011,.153,.144,.156);
-  part(mitten,fur,.116,-.211,.092,.076,.084,.078);
-  for (const n of [-1,0,1]) {
-    part(mitten,fur,n*.082,-.327+.024*Math.abs(n),.057,.068,.084,.08,stud);
-    if (!human) part(mitten,0xf8a58a,n*.082,-.349+.024*Math.abs(n),.127,.029,.031,.019,stud);
-  }
-  if (!human) part(mitten,0xffbaa5,0,-.239,.158,.062,.046,.014,stud);
-  const thigh = new T.Group(), boot = new T.Group();
-  part(thigh,0x392939,0,-.15,0,.155,.265,.155);
-  part(boot,dark,0,-.168,0,.147,.297,.14);
-  part(boot,human?trim:0x84462a,0,-.093,0,.16,.095,.16,disc);
-  part(boot,gold,0,-.087,.158,.056,.043,.018);
-  part(boot,dark,0,-.346,.073,.178,.131,.26);
-  part(boot,human?0xffebde:0x1d141a,0,-.422,.072,.179,.057,.248);
-  part(boot,human?cloth:0xb96438,0,-.281,.219,.122,.038,.071);
-  return {coat, sleeve, hand:mitten, thigh, boot};
 }
 
-type Outfit = ReturnType<typeof body> & {leftSleeve?:T.Group; skirt?:T.Mesh};
+const tails: Partial<Record<Avatar, () => T.Group>> = {moss:mossTail, penguin:penguinTail, snowcat:snowcatTail};
 
 export function costume(avatar:Avatar) {
-  const outfit: Outfit = avatar === "ice" ? fumoBody() : avatar === "twin" ? mikuBody() : body(avatar);
+  const outfit = body(avatar);
   const head = makeHead(avatar);
   head.name = avatar;
   const joints = head.children.filter(({userData: part}) =>
-    part.blink || part.wiggle || part.eye || part.mouth || part.ponytail);
+    part.blink || part.wiggle || part.eye || part.mouth);
   for (const joint of joints) {
     head.remove(joint);
-    batch(joint as T.Group, true, joint.userData.wiggle || joint.userData.ponytail ? headFinish : undefined);
+    batch(joint as T.Group, true, joint.userData.wiggle ? headFinish : undefined);
     joint.userData.rest = joint.rotation.z;
+    if (avatar === "bun" && joint.userData.wiggle) joint.userData.pitch = joint.rotation.x;
   }
   batch(head, true, headFinish);
   for (const joint of joints) head.add(joint);
-  for (const part of [outfit.coat, outfit.sleeve, outfit.leftSleeve, outfit.thigh]) {
-    if (part) batch(part, true, clothFinish);
+  for (const part of [outfit.coat, outfit.sleeve, outfit.thigh]) {
+    if (part) batch(part, true, avatar === "bun" ? undefined : clothFinish);
   }
+  if (outfit.phone) batch(outfit.phone);
+  if (outfit.curledTail) batch(outfit.curledTail);
   batch(outfit.hand);
+  if (avatar === "bun") gripLoop(outfit.hand);
   batch(outfit.boot);
-  return { head, tail:makeTail(avatar), ...outfit };
+  const tail = tails[avatar]?.() ?? new T.Group();
+  return { head, tail:batch(tail), ...outfit };
 }
 
 export class Actor {
   root = new T.Group();
+  readonly blushRig?:ReturnType<typeof bindBlush>;
   private chest = new T.Group();
   private head:T.Group;
+  private readonly headHeight:number;
+  private readonly headScale:number;
+  private readonly plush:boolean;
+  private readonly penguin:boolean;
+  private readonly snowcat:boolean;
+  private quiet = 0;
+  private doze = 0;
+  private fit = 1;
+  private napSpace = 1;
   private skirt?:T.Mesh;
+  private handset?:T.Group;
+  private basket?:T.Group;
+  private walk?:CatWalk;
+  private purse?:T.Group;
+  private strap?:T.Group;
+  private pace=0;
   private lead=1;
   private tail:T.Group;
+  private curledTail?:T.Group;
   private look=0;
   private lastJump=0;
   private landing=0;
@@ -177,44 +168,113 @@ export class Actor {
   /** Track the mitten in world space, keeping the glass upright as the wrist rotates. */
   grip(position: T.Vector3) {
     const paw = this.limbs[1].paw;
-    return paw.localToWorld(position.set(0,-.426,.086));
+    return paw.localToWorld(position.set(0,-.426,this.penguin ? .037 : .086));
   }
   private pose: Record<TablePose, number> = { bow: 0, raise: 0, card: 0, drink: 0, gun: 0, slump: 0 };
 
-  constructor(outfit:ReturnType<typeof costume>) {
+  constructor(outfit:ReturnType<typeof costume>, inRoom=false) {
     this.root.add(this.chest);
     this.head = outfit.head.clone();
     this.tail=outfit.tail.clone();
     this.tail.position.set(0,.862,-.313);
     this.root.add(this.tail);
-    this.chest.add(outfit.coat.clone(),this.head);
+    if (outfit.basket) {
+      this.basket = outfit.basket.clone();
+      this.root.add(this.basket);
+    }
+    if (outfit.curledTail) {
+      this.curledTail = outfit.curledTail.clone();
+      this.root.add(this.curledTail);
+    }
+    const coat=outfit.coat.clone();
+    this.chest.add(coat,this.head);
+    if (outfit.kitten && outfit.loop && outfit.purse && outfit.strap) {
+      this.walk = new CatWalk(this.root,outfit.kitten,outfit.loop,inRoom);
+      this.purse = outfit.purse.clone();
+      this.purse.position.set(.336,1.05,.24);
+      this.strap=outfit.strap.clone();
+      this.chest.add(this.purse,this.strap);
+    }
+    if (outfit.phone) {
+      this.handset = outfit.phone.clone();
+      this.chest.add(this.handset);
+    }
     if (outfit.skirt) {
       this.skirt = outfit.skirt.clone();
       this.chest.add(this.skirt);
     }
-    const plush = this.head.name === "ice", miku = this.head.name === "twin";
-    this.head.position.set(0, miku ? 2.066 : plush ? 1.942 : 1.99, .015);
-    this.head.scale.setScalar(miku ? 1.136 : plush ? 1.215 : 1.16);
+    const fumo = this.head.name === "ice";
+    this.penguin = this.head.name === "penguin";
+    this.snowcat = this.head.name === "snowcat";
+    const longLegs = !!this.walk || this.head.name === "rose";
+    const blush = this.head.name === "blush";
+    const human = blush || longLegs || this.head.name === "kid" || this.head.name === "phone";
+    this.plush = !human;
+    if (this.basket) {
+      coat.scale.set(1.174,1.13,1.065);
+      coat.position.y=-.102;
+      this.tail.scale.set(1.008,1,1);
+      this.basket.scale.setScalar(1.24);
+    }
+    this.headHeight = blush ? 2.066 : this.penguin ? 1.86 : fumo ? 1.942 : this.walk ? 1.936 : this.head.name === "rose" ? 1.966 : human ? 2 : 1.95;
+    this.headScale = blush ? 1.136 : this.penguin ? 1.20 : fumo ? 1.215 : this.walk ? .62 : this.head.name === "rose" ? .774 : this.basket ? 1.03 : human ? 1.17 : 1.22;
+    this.head.position.set(0, this.headHeight, .015);
+    this.head.scale.setScalar(this.headScale);
     for (const s of [-1,1]) {
-      const sleeve = s === 1 && outfit.leftSleeve ? outfit.leftSleeve : outfit.sleeve;
-      const arm=sleeve.clone(), leg=outfit.thigh.clone(), foot=outfit.boot.clone();
-      arm.position.set((miku ? .287 : .399)*s, miku ? 1.251 : 1.266, 0);
+      const arm=outfit.sleeve.clone(), leg=outfit.thigh.clone(), foot=outfit.boot.clone();
+      arm.position.set((this.penguin ? .504 : fumo || this.snowcat ? .399 : .34)*s, this.penguin ? 1.07 : fumo ? 1.266 : 1.25, 0);
       const paw=outfit.hand.clone();
       paw.position.y=-.279;
       paw.scale.x=-s;
       arm.add(paw);
-      leg.position.set((miku ? .137 : .184)*s,.793,0);
-      foot.position.set(0,-.32,0);
+      leg.position.set((this.penguin ? .207 : fumo || this.snowcat ? .184 : .16)*s,.793,0);
+      foot.position.set(0,this.penguin ? -.16 : -.32,0);
+      if (blush) {
+        arm.position.set(.287*s,1.251,0);
+        leg.position.x=.137*s;
+      } else if (longLegs) {
+        arm.position.set((this.walk ? .27 : .328)*s,this.walk ? 1.39 : 1.376,0);
+        leg.scale.y=this.walk ? 1.29 : 1.145;
+        foot.position.y=-.395;
+        if (outfit.sockFlower) {
+          foot.scale.x=-s;
+          leg.rotation.order="YXZ";
+          if (s<0) foot.add(outfit.sockFlower.clone());
+          else paw.scale.x=1;
+        }
+        paw.position.y=this.walk ? -.34 : -.383;
+        paw.scale.y=.977;
+      } else if (this.basket) {
+        leg.position.x=.213*s;
+        leg.scale.set(1.265,1,1.12);
+        arm.position.set(s*.425,1.287,0);
+        arm.scale.set(1.123,1.128,1.08);
+      }
       leg.add(foot);
       this.root.add(leg);
       this.chest.add(arm);
       this.limbs.push({s,arm,shoulder:arm.position.clone(),paw,leg,foot});
+    }
+    if (blush && this.skirt) {
+      // Keep the same pose driver and prop sockets as the other guests. Only
+      // the three bound meshes are visible, including in the shadow pass.
+      this.blushRig=bindBlush({chest:this.chest,coat,head:this.head,skirt:this.skirt,limbs:this.limbs},outfit);
+      this.chest.visible=false;
+      for(const {leg} of this.limbs) leg.visible=false;
+      this.root.add(this.blushRig.rig);
     }
     for (let i=0;i<6;i++) {
       const puff=new T.Mesh(ball,new T.MeshBasicMaterial({color:i%2?0xc7ed5a:0x90d24a,transparent:true,depthWrite:false}));
       this.root.add(puff);
       this.bubbles.push(puff);
     }
+  }
+
+  /** Keep adjacent hats inside the angle between chairs. Never shrink the shared model. */
+  fitSeat(count:number) {
+    this.napSpace = count < 8 ? 1 : 0;
+    const width = span[this.head.name as Avatar];
+    this.fit = width && count >= 8 ? Math.min(1, (TABLE.seat * Math.sin(Math.PI / count) - .012) / width) : 1;
   }
 
   gesture(action:Gesture,now:number) {
@@ -246,8 +306,13 @@ export class Actor {
     this.root.rotation.y=this.angle;
     this.look=T.MathUtils.lerp(this.look,interest,1-Math.exp(-dt*9));
 
-    const run=seated?0:T.MathUtils.clamp(speed,0,1);
-    this.stride += dt*run*14.8*(1-.76*jump);
+    const rose = this.head.name === "rose";
+    const longLegs = !!this.walk || rose;
+    const speedTarget=seated?0:T.MathUtils.clamp(speed,0,1);
+    // Let the last step settle, instead of snapping both legs to attention.
+    this.pace=longLegs && !seated ? T.MathUtils.damp(this.pace,speedTarget,16,dt) : speedTarget;
+    const run=this.pace;
+    this.stride += dt*(longLegs ? 7.2+6.7*run : 14.8*run)*(1-.76*jump);
     const step=Math.sin(this.stride), pass=Math.cos(this.stride);
     const sit=seated?1-jump:0;
     // Keep the same knee in front throughout the arc. A short bend absorbs touchdown.
@@ -259,34 +324,106 @@ export class Actor {
     const drive=run*(1-jump)*(1-.65*bend);
     this.lastJump=jump;
     const lean=.103*run+.086*jump+.125*impact;
-    const roll=gas*.2+Math.sin(phase)*.023+step*drive*.046-this.lead*.05*jump;
-    const fold = mannerBow * 1.02 + mannerSlump * 1.35;
-    this.chest.rotation.set(lean+gas*.264+fold+.14*mannerGun,step*drive*.085,roll,"YXZ");
-    const phone=this.head.name==="phone", cuddle=this.head.name==="bun";
-    const plush=this.head.name==="ice";
-    const miku=this.head.name==="twin";
-    const tilt=miku ? -.114 : plush ? -.082 : phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
+    const penguin = this.penguin;
+    // When left alone the cat gradually nods off. A gesture, selection, or table cue
+    // wakes it immediately. Each copy keeps its own timer, even with a shared outfit.
+    if (this.snowcat) {
+      const awake = run > .01 || jump > 0 || active > 0 || interest > 0 || this.style || this.carrying;
+      this.quiet = awake ? 0 : this.quiet + dt;
+      const rest = this.quiet % (13 + idx*.31);
+      const nap = T.MathUtils.smoothstep(rest,4.1,5.8) - T.MathUtils.smoothstep(rest,8.2,9.2);
+      this.doze = T.MathUtils.damp(this.doze,nap,awake ? 19 : 7,dt);
+    }
+    const nap=this.doze;
+    const waddle = penguin ? step*drive : 0;
+    const roll=gas*.2+Math.sin(phase)*(longLegs ? .009:.023)+step*drive*(longLegs ? .031:.046)-this.lead*.05*jump+waddle*.127;
+    // With a deep muzzle or a broad brim, tuck the chin instead of sending
+    // the whole upper body through the table. Close the eyes at the same time.
+    const classic = this.head.name==="ice";
+    const fold = classic ? mannerBow * .32 + mannerSlump * 1.35 : mannerBow * .291 + mannerSlump * .402;
+    this.chest.rotation.set(lean+gas*.264+fold+.14*mannerGun+.114*mannerCard,step*drive*.085,roll,"YXZ");
+    const phone=this.head.name==="phone";
+    const relaxedPose = 1-Math.max(run,jump,sit,active,mannerDrink,mannerCard,mannerGun,mannerBow,mannerSlump);
+    // The wrist leads a short brush past the cheek, only with a free hand.
+    const tuck=rose && !this.carrying ? relaxedPose*T.MathUtils.smoothstep(Math.cos(.875*t+idx),.58,.975) : 0;
+    const greet=!!this.walk && !this.carrying ? relaxedPose*T.MathUtils.smoothstep(Math.sin(.95*t+idx),.48,.914) : 0;
+    const hello=this.basket && !this.carrying ? relaxedPose*T.MathUtils.smoothstep(Math.cos(.77*t+idx),.36,.79) : 0;
+
+    this.chest.rotation.y-=.041*greet;
+    this.chest.rotation.z+=.036*greet;
+    const plush=this.plush;
+    const size=this.headScale*(1-(1-this.fit)*sit);
+    this.head.scale.setScalar(size);
+    this.head.position.y=this.headHeight-(this.headScale-size)*.52;
+    // At a full table, tuck the ears in to clear the next chair.
+    const room = this.napSpace;
+    if (this.snowcat) {
+      this.head.position.x = -.104*nap*room;
+      this.head.position.y -= nap*(.142+.019*Math.sin(phase));
+      this.head.position.z = .015+.147*nap*room;
+    }
+    const tilt=this.blushRig ? -.058 : plush ? -.082 : phone ? -.048 : longLegs ? -.043 : -.12;
     this.head.rotation.set(
-      tilt-.11*this.look+.046*Math.cos(phase)-lean*.73-.29*rise+.076*impact
-        +mannerBow * .62 - mannerCard * .1 + mannerDrink * -.105 + mannerGun * -.22 + mannerSlump * .55,
-      .17*Math.sin(phase*.62)*(1-.74*run)*(1-mannerDrink)+.10*mannerDrink-.1*step*drive - mannerCard * .08 - mannerSlump * .5,
-      (miku ? -.008-.105*toss : plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4 - mannerSlump * .3,
+      tilt+.238*nap-.11*this.look+(longLegs ? .017:.046)*Math.cos(phase)-lean*(longLegs ? .88:.73)-.29*rise+.076*impact
+        +mannerBow * (classic ? .62 : .527) + mannerCard * .354 + mannerDrink * -.105 + mannerGun * -.22 + mannerSlump * .55,
+      .084*nap+(longLegs ? .092:.17)*Math.sin(phase*.62)*(1-.74*run)*(1-mannerDrink)+.10*mannerDrink-.1*step*drive - mannerCard * .025 - mannerSlump * .5,
+      longLegs ? .012*Math.sin(phase*.86)-.83*this.chest.rotation.z+.047*greet-.06*mannerSlump
+        : (plush ? .019 : 0)-.081*hello+nap*(.248+.138*room)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4 - mannerSlump * .3,
     );
     const blink=Math.abs(((t+.67*idx)%(3.9+.23*(idx%5)))-.8);
-    const wink=miku && (jump>.48 || toss>.74);
+    const wink=!this.blushRig && (jump>.48 || toss>.74);
+    const relaxed=!classic && (mannerDrink>.66 || mannerSlump>.6 || mannerBow>.32);
+    const stow=Math.max(mannerCard,mannerGun,mannerBow,mannerSlump);
+    if (this.basket) this.basket.visible = !seated && !this.style && !toss;
+    if (this.purse && this.strap) {
+      this.strap.visible=this.purse.visible=!seated;
+      // The bent knee pushes the bottom of the bag out, around the strap rings.
+      const lift = Math.max(jump, bend*.68, drive*Math.max(0,-step)*.24);
+      this.purse.rotation.set(-.32+.094*drive*pass+.18*rise-.78*lift,.56+.079*step*drive,
+        .17+.038*Math.sin(phase-.6)+.101*step*drive+.45*lift);
+    }
+    if (this.handset) {
+      this.handset.position.set(0,1.235-.377*stow,.565-.321*stow);
+      this.handset.rotation.x=.372*(1-stow);
+      this.handset.visible=stow<.98;
+    }
     for (const joint of this.head.children) {
       if(joint.userData.eye) {
-        const shut=wink ? joint.userData.eye>0 : blink<.062;
+        const shut=wink ? joint.userData.eye>0 : relaxed || nap>.35 || blink<(this.snowcat ? .122 : .062);
         joint.visible=shut===joint.userData.closed;
       }
-      if(joint.userData.mouth) joint.visible=joint.userData.mouth===(wink ? "laugh" : "smile");
-      if(joint.userData.ponytail) animateHair(joint,dt,phase,run,jump,rise,impact,sit,this.head.rotation);
+      if(joint.userData.mouth) joint.visible=joint.userData.mouth===(wink || greet>.48 ? "laugh" : "smile");
       if(joint.userData.blink) joint.scale.y=Math.min(1,.05+blink*10);
-      if(joint.userData.wiggle) joint.rotation.z=joint.userData.rest+Math.sign(joint.position.x||1)*(
-        .041*Math.sin(phase)+.16*jump+.19*rise+.13*drive*pass-.14*impact);
+      if(joint.userData.wiggle) {
+        const sign=Math.sign(joint.position.x||1);
+        const sway=.041*Math.sin(phase)+.16*jump+.19*rise+.13*drive*pass-.14*impact;
+        if (this.walk) {
+          // The knot stays pinned, the open curls trail the shoulder swing.
+          const curl=joint.userData.curl;
+          const tip=curl ? -.67*this.head.rotation.x+.056*drive*(1+step*sign) : .024*rise;
+          joint.rotation.x=T.MathUtils.damp(joint.rotation.x,joint.userData.pitch+tip,13,dt);
+          joint.rotation.z=T.MathUtils.damp(joint.rotation.z,joint.userData.rest+sign*sway*(curl?.61:.14),12,dt);
+        } else if (rose) {
+          // Long locks lag the head, then settle towards the back of the dress.
+          const back = joint.userData.train;
+          const shift = .048*Math.sin(phase*.82+sign) + .094*step*drive;
+          const pitch = back ? -.65*this.head.rotation.x+.12*drive+.16*jump : .023*pass*drive;
+          joint.rotation.x=T.MathUtils.damp(joint.rotation.x,pitch,back?9:15,dt);
+          joint.rotation.z=T.MathUtils.damp(joint.rotation.z,joint.userData.rest+(back ? shift : sign*sway*.51 + (sign>0 ? .09*tuck : 0)),12,dt);
+        } else if (this.head.name==="ice") {
+          joint.rotation.z=joint.userData.rest+sign*sway;
+        } else {
+          // The fruit lags behind a turn. The cat’s ears twitch independently.
+          const twitch=(this.head.name==="moss" || this.snowcat) && joint.position.z<0
+            ? .115*Math.max(0,Math.sin(phase*.83+sign))**18*Math.sin(phase*7) : 0;
+          const target=joint.userData.rest+sign*(sway*(penguin?1.1:.8)+twitch+.132*nap)-.32*roll;
+          joint.rotation.z=T.MathUtils.damp(joint.rotation.z,target,penguin?8:18,dt);
+        }
+      }
     }
 
     let reach=0;
+    const restStep = longLegs ? relaxedPose * (1-mannerDrink) : 0;
     for(const {s,arm,shoulder,paw,leg,foot} of this.limbs) {
       const swing=s*step*drive, recovery=drive*Math.max(0,-s*pass);
       const front=s===this.lead;
@@ -294,16 +431,40 @@ export class Actor {
         +jump*(front?-1.12:.12);
       foot.rotation.x=(plush ? .018 : 1.4)*sit+.12*drive+.92*recovery+1.46*bend
         +jump*(front?.68:1.02);
+      if (longLegs && !seated) {
+        // The rear heel lifts before the knee swings through; plant the
+        // leading foot on a flatter sole and keep the skirt clear of it.
+        const trail=Math.max(0,s*step)*drive;
+        leg.rotation.x-=.1*swing+.055*drive;
+        foot.rotation.x+=.126*trail-.093*drive;
+        leg.rotation.x+=s*.074*restStep+(s>0 ? .201 : -.2)*greet;
+        foot.rotation.x+=(this.walk ? (s>0 ? -.04 : .065) : (s>0 ? .105 : .058))*restStep
+          +(s>0 ? .672 : .135)*greet;
+      }
+      if (longLegs) {
+        leg.rotation.y=-.382*greet;
+        leg.rotation.z=-s*(.017*restStep+.127*greet);
+        foot.rotation.y=s*(.16*restStep+.06*drive)-(s>0 ? .124 : -.082)*greet;
+        foot.rotation.z=s*.127*greet;
+      }
       // Project the boot sole onto the ground, including its rounded toe. This
       // also lets the hips sink naturally as both knees flex on landing.
+      if (penguin) {
+        leg.rotation.x *= .7;
+        foot.rotation.y = .18*s;
+        foot.rotation.x = .43*sit+.15*recovery+.36*jump;
+      }
       const pitch=foot.rotation.x+leg.rotation.x;
       const c=Math.cos(pitch), sn=Math.sin(pitch);
-      const shin = .32*Math.cos(leg.rotation.x);
-      reach = Math.max(reach, miku
-        ? shin + (.462*c + .054*sn + Math.hypot(.018*c, .17*sn))
-        : shin + .422*c + .072*sn + Math.hypot(.057*c, .248*sn));
+      const shin = -foot.position.y*leg.scale.y*Math.cos(leg.rotation.x);
+      reach = Math.max(reach, penguin
+        ? shin + .19*c + Math.max(.068*sn + Math.hypot(.095*c,.211*sn), .199*sn + Math.hypot(.085*c,.145*sn))
+        : this.blushRig ? shin + .449*c + .05*sn + Math.hypot(.031*c,.185*sn)
+        : this.walk ? bootReach(leg,foot)
+        : rose ? shin + .422*leg.scale.y*c + .062*sn + Math.hypot(.056*leg.scale.y*c,.218*sn)
+        : shin + .422*foot.scale.y*c + .072*sn + Math.hypot(.057*foot.scale.y*c, .248*sn));
 
-      const fling=s===-1?toss*Math.sin(Math.min(1,age*1.55)*Math.PI)*(miku?1-jump:1):0;
+      const fling=s===-1?toss*Math.sin(Math.min(1,age*1.55)*Math.PI):0;
       paw.rotation.x=-.18-drive*.45-jump*.19-fling*.74;
       paw.rotation.z=s*(.06+.11*drive);
       arm.rotation.order="YXZ";
@@ -315,14 +476,61 @@ export class Actor {
         arm.rotation.z += s * (.064 - .228 * sit);
         leg.rotation.z = s * .206 * sit;
       }
-      if(miku) {
-        arm.rotation.x+=.693*sit+.225*(1-sit)*(1-drive)*(1-jump);
-        paw.rotation.x+=.136*(1-sit)*(1-drive)*(1-jump);
+      if (this.blushRig) {
+        const rest=(1-sit)*(1-drive)*(1-jump);
+        arm.rotation.x+=.693*sit+.225*rest+(s<0 ? .44*fling : 0);
+        paw.rotation.x+=.136*rest;
         arm.rotation.z+=s*(.063-.262*sit+.126*jump+fling*1.16);
-        if(s===-1) arm.rotation.x+=fling*.44;
         leg.rotation.z=s*.052*sit;
-        const fold=this.skirt?.morphTargetInfluences;
-        if(fold) fold[s<0?0:1]=T.MathUtils.smoothstep(lean-leg.rotation.x,.214,1.45)*(.89-.135*sit);
+      }
+      if (penguin) {
+        // Counterbalance the short steps with the flippers and spread them in the air.
+        arm.rotation.z = s*(.356+.1*drive+.042*Math.sin(phase)+1.05*jump+.15*impact+.11*this.look);
+        arm.rotation.x = -.11-.76*sit-.46*swing-.33*jump-.2*fling;
+        paw.rotation.x = -.03-.07*swing;
+        paw.rotation.z = s*(.018+.08*jump);
+      }
+      if (longLegs && !seated) {
+        // One wrist trails the lead. The free arm counter-swings, then bends
+        // at the elbow for a short greeting once the character stops.
+        const beat=s*pass*drive;
+        arm.rotation.x=-.106-(s<0?.25:.53)*swing+.083*beat-.093*jump-.53*fling;
+        arm.rotation.z=s*(.419+.082*drive+.13*jump+.038*Math.sin(phase-.51));
+        paw.rotation.x=-.238-.27*drive+.103*beat-.42*fling;
+        paw.rotation.z=s*(.102+.046*Math.sin(phase));
+        if (rose) {
+          arm.rotation.x+=.14*swing-.096;
+          arm.rotation.z-=.117*s;
+          paw.rotation.x-=.095;
+        } else if (s<0) {
+          paw.rotation.x-=.196;
+          arm.rotation.z-=.072+.061*greet;
+          paw.rotation.z-=.201+.245*greet;
+          paw.rotation.x-=.074*Math.sin(phase-.82);
+        } else {
+          arm.rotation.z+=greet*(.243+.064*Math.sin(phase*2));
+          paw.rotation.z+=greet*(1.872+.177*Math.sin(phase*2-.55));
+          paw.rotation.x-=greet*.113;
+        }
+      }
+      if (this.basket?.visible) {
+        if (s < 0) {
+          arm.rotation.set(-.91-.16*swing-.28*jump,0,-.376-.11*jump);
+          paw.rotation.set(-.57,-2.83,.03);
+        } else if (!this.carrying) {
+          // Greet the visitor with the paw pads facing out. Let the paw lead
+          // the elbow back down as soon as the cat starts walking.
+          arm.rotation.x = T.MathUtils.lerp(arm.rotation.x,.086,hello);
+          arm.rotation.z = T.MathUtils.lerp(arm.rotation.z,1.934+.12*Math.sin(phase*3),hello);
+          paw.rotation.x = T.MathUtils.lerp(paw.rotation.x,-.06,hello);
+          paw.rotation.z = T.MathUtils.lerp(paw.rotation.z,.68+.20*Math.sin(phase*3-.71),hello);
+        }
+      } else if (this.basket && s<0) paw.rotation.y=0;
+      const fold=this.skirt?.morphTargetInfluences;
+      if(fold) fold[s<0?0:1]=T.MathUtils.smoothstep(lean-leg.rotation.x,.214,1.45)*(.89-.135*sit);
+      if (!classic && !plush) {
+        // Rest human elbows below the front edge of the face while inspecting a card.
+        arm.rotation.x+=.846*sit*Math.max(mannerCard,mannerGun);
       }
       if (s === 1 && this.carrying && !seated) {
         arm.rotation.x = -1.59 + .055*swing;
@@ -331,36 +539,113 @@ export class Actor {
       }
       // Table manners: both hands up to hold the card, one hand bending to the glass, the right arm out with the gun.
       if (s === 1) {
-        // Bring the shoulder forward and across the chest as the cup meets the mouth.
-        arm.position.set(shoulder.x-.064*mannerDrink,shoulder.y+.064*mannerDrink,.18*mannerDrink);
-        arm.rotation.y = -.39 * mannerDrink;
-        arm.rotation.x = T.MathUtils.lerp(arm.rotation.x, -1.88, mannerDrink) - mannerCard * 1.02 - mannerGun * 1.28;
-        arm.rotation.z = T.MathUtils.lerp(arm.rotation.z, -.085, mannerDrink) - mannerCard * .34 - mannerGun * .06;
-        paw.rotation.x = T.MathUtils.lerp(paw.rotation.x, -.21, mannerDrink) - mannerCard * .5 - mannerGun * .1;
+        const [dx,dy,dz,ax,ay,az,px,pz]=sipPose[this.head.name as Avatar];
+        const shrink=this.headScale-size;
+        arm.position.set(shoulder.x+dx*mannerDrink, shoulder.y+(dy-.32*shrink)*mannerDrink,(dz-.59*shrink)*mannerDrink);
+        arm.rotation.y = ay*mannerDrink;
+        arm.rotation.x = T.MathUtils.lerp(arm.rotation.x,ax,mannerDrink) - mannerCard * 1.02 - mannerGun * 1.28;
+        arm.rotation.z = T.MathUtils.lerp(arm.rotation.z,az,mannerDrink) - mannerCard * .34 - mannerGun * .06;
+        paw.rotation.x = T.MathUtils.lerp(paw.rotation.x,px,mannerDrink) - mannerCard * .5 - mannerGun * .1;
+        paw.rotation.z = T.MathUtils.lerp(paw.rotation.z,pz,mannerDrink);
       } else {
         arm.rotation.x += -mannerCard * 1.02 - mannerGun * 1.1;
         arm.rotation.z += mannerCard * .34;
         paw.rotation.x += -mannerCard * .5;
       }
+      if (tuck && s>0) {
+        arm.position.y+=.038*tuck;
+        arm.rotation.x=T.MathUtils.lerp(arm.rotation.x,-1.611+.039*Math.sin(3*t),tuck);
+        arm.rotation.z=T.MathUtils.lerp(arm.rotation.z,.609,tuck);
+        paw.rotation.x=T.MathUtils.lerp(paw.rotation.x,-1.668,Math.sqrt(tuck));
+        paw.rotation.z=T.MathUtils.lerp(paw.rotation.z,-.357,tuck);
+      }
+      if (penguin) {
+        // Put the base of the glass on the tip of a raised flipper.
+        paw.rotation.x*=.36;
+      }
+      if (this.snowcat) {
+        // Tuck one paw under the tilted cheek, the other across the chest.
+        const curl = s<0 ? nap : nap*.68;
+        const rest = (1-Math.max(active, stow, mannerDrink, jump, run)) * (1-nap);
+        if (!(s === 1 && this.carrying)) {
+          arm.rotation.x -= rest*(.069+.202*sit);
+          arm.rotation.z -= s*.16*sit*rest;
+          paw.rotation.x += rest*.38;
+        }
+        paw.rotation.y = s === 1 && this.carrying ? 0 : -.86*s*rest;
+        arm.rotation.x = T.MathUtils.lerp(arm.rotation.x, s<0 ? -1.863 : -1.392, curl);
+        arm.rotation.z = T.MathUtils.lerp(arm.rotation.z, -s*.118, curl);
+        paw.rotation.x = T.MathUtils.lerp(paw.rotation.x, -.825, curl);
+        paw.rotation.z = T.MathUtils.lerp(paw.rotation.z, -s*.27, curl);
+      }
       if (mannerSlump > .01) { arm.rotation.x += mannerSlump * (.1 + s * .05); arm.rotation.z += s * mannerSlump * .1; }
-      // Leave one hand on the phone or cushion even when throwing a die.
-      if ((phone || cuddle) && !(s === 1 && this.carrying)) {
-        arm.rotation.x = T.MathUtils.lerp(phone ? -1.6 : -1.69,arm.rotation.x,fling);
-        arm.rotation.z = T.MathUtils.lerp(-s*(phone ? .38 : .42),arm.rotation.z,fling);
-        paw.rotation.x = T.MathUtils.lerp(phone ? -.25 : -.09,paw.rotation.x,fling);
-        paw.rotation.z *= fling;
+      if (phone && !(s === 1 && this.carrying)) {
+        const release = Math.max(fling, stow, s === 1 ? mannerDrink : 0);
+        arm.rotation.x=T.MathUtils.lerp(-1.46,arm.rotation.x,release);
+        arm.rotation.z=T.MathUtils.lerp(-s*.315,arm.rotation.z,release);
+        paw.rotation.x=T.MathUtils.lerp(-.25,paw.rotation.x,release);
+        paw.rotation.z*=release;
       }
     }
-    const bounce=drive*step*step*.068;
-    const hips=seated?0:Math.max(bounce-.082*bend,(reach-.799)*(1-jump));
-    for(const {leg} of this.limbs) leg.position.y=.793+hips-(plush ? .126 : miku ? .084 : 0)*sit;
+    const hemLift = this.walk ? .33*(1-sit) : rose ? .205*(1-sit) : 0;
+    const hipHeight = penguin ? .445 : .793+hemLift;
+    const bounce=this.walk ? -.14*drive-.085*greet : rose ? -.088*drive : drive*step*step*.068;
+    const soleOffset=longLegs ? .004 : -.006;
+    const hips=seated?0:Math.max(bounce-.082*bend,(reach-hipHeight+soleOffset)*(1-jump));
+    for(const {leg,foot,s} of this.limbs) {
+      leg.position.y=hipHeight+hips+(penguin ? .207 : plush ? -.126 : this.blushRig ? -.084 : 0)*sit;
+      if (longLegs) {
+        leg.position.x=(this.walk ? .136 : .169)*s;
+        leg.position.z=-s*.044*restStep;
+      } else if (this.basket) {
+        leg.position.z=.057*s*relaxedPose;
+        leg.rotation.z+=s*.045*relaxedPose;
+        foot.rotation.y=s*.24*(1-sit);
+      }
+      if (penguin) {
+        leg.position.z=.249*sit;
+        leg.position.y+=Math.max(0,s*pass)*drive*.086;
+      }
+    }
     // Rotate about the belt, keeping the waist connected to the legs at full tilt.
     this.chest.position.set(0,-.8,0).applyQuaternion(this.chest.quaternion);
-    this.chest.position.y+=.8+hips+Math.sin(phase)*.023-.049*impact;
+    this.chest.position.y+=.8+hips+hemLift+Math.sin(phase)*(longLegs ? .012:.023)-.049*impact;
+    if (longLegs) {
+      this.chest.position.x-=.022*greet+.012*pass*drive;
+      if (this.skirt) {
+        // The fabric follows the hips a fraction of a step later.
+        this.skirt.rotation.y=-.084*step*drive-.045*pass*drive;
+        this.skirt.rotation.z=.026*pass*drive;
+      }
+    }
+    if (penguin) {
+      this.chest.position.y+=.318*sit;
+      this.chest.position.x-=.052*waddle;
+    }
+    if (this.curledTail) {
+      this.curledTail.visible=seated;
+      this.curledTail.rotation.x=.038*Math.sin(phase*.88);
+    }
+    if (this.basket?.visible) {
+      // Transform the grip to actor space without inheriting the wrist's
+      // rotation. Gravity keeps the handle upright while the load swings.
+      const {paw, arm}=this.limbs[0];
+      this.basket.position.set(0,-.291,.08).applyQuaternion(paw.quaternion).add(paw.position).multiply(arm.scale)
+        .applyQuaternion(arm.quaternion).add(arm.position)
+        .applyQuaternion(this.chest.quaternion).add(this.chest.position);
+      this.basket.rotation.set(.21*pass*drive+.23*rise,.12+.05*Math.sin(phase),-.071+.08*step*drive);
+    }
+    this.blushRig?.follow(phase,run,jump,relaxed ? 0 : blink);
+    if (this.walk) {
+      const hand=this.limbs[0].paw;
+      const fingers=(hand.children[0] as T.Mesh).morphTargetInfluences!;
+      fingers[0]=T.MathUtils.damp(fingers[0],seated ? 0 : 1,23,dt);
+      this.walk.animate(hand,t,dt,idx,run,seated);
+    }
     this.tail.visible=!seated;
-    this.tail.position.y=.862+hips;
+    this.tail.position.y=(penguin ? .459 : .862)+hips;
     this.tail.rotation.set(.14*Math.sin(phase*1.85)+.25*jump-.12*impact,
-      .42*Math.sin(phase*1.74)+.38*drive*step,0);
+      (.42*Math.sin(phase*1.74)+.38*drive*step)*(1-.81*nap),0);
     this.bubbles.forEach((p,i)=>{
       const u=(age-.078*i)/1.03;
       p.visible=gas>0 && u>=0 && u<1;
@@ -372,6 +657,8 @@ export class Actor {
   }
 
   dispose() {
+    this.blushRig?.dispose();
+    this.walk?.dispose();
     for(const p of this.bubbles) p.material.dispose();
   }
 }

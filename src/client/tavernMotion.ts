@@ -28,6 +28,10 @@ export interface StageView {
   yaw: number;
   readonly heading?: number;
   readonly mode?: string;
+  /** The camera keeps two stationary stage touches for a pinch until a thumb starts moving. */
+  readonly pinching?: boolean;
+  releasePointer?(id: number): void;
+  tap?(clientX: number, clientY: number): void;
   /** Own seat in floor-square coordinates. */
   seat(): Point;
   /** True when the stage is 3D: motion then simulates in world units and lets the view draw actors. */
@@ -56,6 +60,12 @@ type LocalPose = Move & { yaw: number };
 const packetMs = 1000 / 6;
 const editor = "input,textarea,select,[contenteditable=true]";
 const overlay = "dialog[open],.modal-overlay,.role-reveal-overlay,.game-result-overlay,.mission-result-overlay";
+const interactive = `${editor},button,a,summary,[role=button],[data-table-hit],.inn-actions,.inn-quests`;
+type Thumb = {
+  id: number; el: HTMLElement; capture: HTMLElement;
+  cx: number; cy: number; radius: number; vector: Point;
+  dock?: Point; moved: boolean; tapUntil: number;
+};
 
 /** Flat (no WebGL) fallback: unit-square walking scaled to the stage box. */
 export function walk(position: Point, held: Set<string>, width: number, height: number, dt: number): Point {
@@ -94,7 +104,7 @@ export class TavernMotion {
   private pressed = new Map<string, string>();
   private frame = 0;
   private remoteFrame = 0;
-  private stick?: { id: number; el: HTMLElement; cx: number; cy: number; radius: number; vector: Point };
+  private stick?: Thumb;
   private velocity?: Point;
   private lastSent = -Infinity;
   private pending?: number;
@@ -150,33 +160,41 @@ export class TavernMotion {
     });
     window.addEventListener("keyup", event => this.release(event.code));
     window.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || !(event.target instanceof Element)) return;
-      const stick = event.target.closest<HTMLElement>("[data-stick]");
+      if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
+      if (this.stick) this.stick.tapUntil = 0;
       const button = this.control(event.target);
-      if ((!button && (!stick || !this.root.contains(stick))) || !this.canMove()) return;
-      event.preventDefault();
       if (button) {
+        if (!this.canMove()) return;
+        event.preventDefault();
         this.press(String(event.pointerId), button.dataset.move!);
-      } else if (stick && !this.stick) {
-        if (this.goal) {
-          if (this.world?.live) this.cancelRoute();
-          else this.stop();
-        }
-        const rect = stick.getBoundingClientRect();
-        stick.setPointerCapture(event.pointerId);
-        this.stick = { id: event.pointerId, el: stick, cx: rect.left + rect.width / 2, cy: rect.top + rect.height / 2,
-          radius: Math.min(rect.width, rect.height) * .345, vector: { x: 0, y: 0 } };
-        stick.dataset.active = "";
-        this.steer(event);
+        return;
       }
+      const dock = event.target.closest<HTMLElement>("[data-stick]");
+      if (dock && this.root.contains(dock)) return this.beginStick(event, dock, dock);
+      if (event.pointerType !== "touch" || event.target.closest(interactive)) return;
+      const play = event.target.closest<HTMLElement>(".inn-play");
+      if (!play || !this.root.contains(play)) return;
+      const stage = this.stage?.contains(event.target) ? this.stage : null;
+      if (stage && this.view?.pinching) {
+        // Both fingers landed before either dragged. Leave the stage captures with the camera.
+        if (this.stick?.capture === stage && !this.stick.moved) this.centerStick(true);
+        return;
+      }
+      if (this.stick || event.clientX >= window.innerWidth / 2) return;
+      const stick = play.querySelector<HTMLElement>("[data-stick]");
+      if (stick) this.beginStick(event, stick, stage ?? play);
     });
-    window.addEventListener("pointermove", event => this.steer(event));
+    // Claim movement before the camera's stage listener can also pan with the thumb.
+    window.addEventListener("pointermove", event => this.steer(event), { capture: true });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"] as const) {
       window.addEventListener(type, event => {
-        if (this.stick?.id !== event.pointerId) return;
+        const thumb = this.stick;
+        if (!thumb || thumb.id !== event.pointerId) return;
+        const tap = type === "pointerup" && !thumb.moved && thumb.capture === this.stage && performance.now() < thumb.tapUntil;
         this.centerStick();
+        if (tap && this.canMove()) this.view?.tap?.(event.clientX, event.clientY);
         if (!this.pressed.size && !this.world?.live) this.stop();
-      });
+      }, { capture: true });
     }
     window.addEventListener("click", event => {
       const action = this.control(event.target)?.dataset.move;
@@ -192,35 +210,70 @@ export class TavernMotion {
     });
   }
 
+  private beginStick(event: PointerEvent, el: HTMLElement, capture: HTMLElement) {
+    if (this.stick || !this.canMove()) return;
+    const rect = el.getBoundingClientRect();
+    const radius = Math.min(rect.width, rect.height) * .345;
+    if (!radius) return;
+    event.preventDefault();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const dock = capture === el ? undefined : { x, y };
+    const cx = dock ? event.clientX : x, cy = dock ? event.clientY : y;
+    capture.setPointerCapture(event.pointerId);
+    // A short tap still selects an item or walks to the floor. A resting thumb stays put.
+    this.stick = { id: event.pointerId, el, capture, cx, cy, radius, dock, moved: false,
+      vector: { x: 0, y: 0 }, tapUntil: performance.now() + 250 };
+    if (dock) {
+      el.dataset.floating = "";
+      if (this.view?.mode === "follow") this.view.releasePointer?.(event.pointerId);
+    }
+    el.dataset.active = "";
+    this.steer(event);
+  }
+
   private steer(event: PointerEvent) {
     const thumb = this.stick;
     if (!thumb || thumb.id !== event.pointerId) return;
+    if (!this.canMove()) return this.stop();
     const dx = event.clientX - thumb.cx, dy = event.clientY - thumb.cy;
     const scale = Math.min(1, thumb.radius / (Math.hypot(dx, dy) || 1));
+    if (thumb.dock && (scale < 1 || event.type === "pointerdown")) {
+      // A long swipe slides the base too, keeping a reversal within one thumb's reach.
+      thumb.cx = event.clientX - dx * scale;
+      thumb.cy = event.clientY - dy * scale;
+      thumb.el.style.setProperty("--stick-left", thumb.cx - thumb.dock.x + "px");
+      thumb.el.style.setProperty("--stick-top", thumb.cy - thumb.dock.y + "px");
+    }
     thumb.el.style.setProperty("--stick-x", dx * scale + "px");
     thumb.el.style.setProperty("--stick-y", dy * scale + "px");
     thumb.vector = stickVector(dx, dy, thumb.radius);
+    if (!thumb.moved && (thumb.vector.x || thumb.vector.y)) {
+      thumb.moved = true;
+      this.view?.releasePointer?.(thumb.id);
+      if (this.goal && !this.world?.live) this.finish();
+    }
     if (this.world?.live) {
       // On the 3D floor the simulator walks; the flat planner is not involved.
       if (thumb.vector.x || thumb.vector.y) {
-        if (!this.canMove()) return this.centerStick();
         this.cancelRoute();
         this.startSim();
       }
       return;
     }
     if (thumb.vector.x || thumb.vector.y) this.start();
-    else if (!this.pressed.size) this.finish();
+    else if (thumb.moved && !this.pressed.size) this.finish();
   }
 
-  private centerStick() {
+  private centerStick(pinch = false) {
     if (!this.stick) return;
-    const { el, id } = this.stick;
+    const { el, id, capture } = this.stick;
     this.stick = undefined;
     delete el.dataset.active;
-    el.style.removeProperty("--stick-x");
-    el.style.removeProperty("--stick-y");
-    if (el.hasPointerCapture(id)) el.releasePointerCapture(id);
+    delete el.dataset.floating;
+    for (const axis of ["x", "y", "left", "top"]) el.style.removeProperty("--stick-" + axis);
+    if (pinch) return;
+    this.view?.releasePointer?.(id);
+    if (capture.hasPointerCapture(id)) capture.releasePointerCapture(id);
   }
 
   private control(target: EventTarget | null) {
@@ -309,6 +362,7 @@ export class TavernMotion {
   }
 
   reset(): void {
+    this.briskUntil=0;
     this.stop(false);
     if (this.remoteFrame) window.cancelAnimationFrame(this.remoteFrame);
     this.remoteFrame = 0;
@@ -475,13 +529,23 @@ export class TavernMotion {
     this.onSelf?.();
   };
 
+  private briskUntil=0;
+  private stride=1;
+  boost(stride:number,ms:number){
+    const now=performance.now();
+    if (now>=this.briskUntil || stride>=this.stride) {
+      this.stride=stride;this.briskUntil=now+ms;
+    }
+  }
+
   private advanceSim(sim: LocalPose, wish: Point, yaw: number, dt: number) {
     let dir: WorldPoint;
     let speed: number | undefined;
+    const pace=WALK_SPEED*(performance.now()<this.briskUntil?this.stride:1);
     if (wish.x || wish.y) {
       dir = this.worldDrive(wish, yaw);
       // Push the stick further, walk faster: half travel is half speed, full travel (and the keyboard) is the full pace.
-      speed = WALK_SPEED * Math.min(1, Math.hypot(wish.x, wish.y));
+      speed = pace * Math.min(1, Math.hypot(wish.x, wish.y));
     } else if (this.queue.length) {
       const next = this.queue[0];
       const dx = next.x - sim.x, dz = next.z - sim.z, d = Math.hypot(dx, dz);
@@ -495,7 +559,7 @@ export class TavernMotion {
         dir = { x: 0, z: 0 };
       } else {
         dir = { x: dx / d, z: dz / d };
-        speed = Math.min(WALK_SPEED, d * 9);
+        speed = Math.min(pace, d * 9);
       }
     } else dir = { x: 0, z: 0 };
     const next = step(sim, dir.x, dir.z, dt, speed);
@@ -692,7 +756,7 @@ export class TavernMotion {
     stride.append(clone);
     leap.append(stride);
     const name = span("inn-walker-name");
-    name.textContent = player.name;
+    name.textContent = player.isAI ? `NPC · ${player.name}` : player.name;
     pawn.append(leap, name);
     this.layer?.append(pawn);
     return pawn;

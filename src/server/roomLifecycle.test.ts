@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RoomManager } from "./roomManager";
 import { TABLE_CODE } from "../shared/tableProfile";
-import { PEEK_MS } from "../shared/night";
 import { RoomStore } from "./roomStore";
 import { RoomPersistence } from "./roomPersistence";
 import { snapshotRoom } from "./roomSnapshot";
@@ -98,18 +97,22 @@ describe("Taverns with invitation codes", () => {
     expect(manager.roomCodes()).toEqual([second.roomCode]);
   });
 
-  it("keeps simultaneous opening clocks independent on pause, reconnect and dissolution", () => {
+  it("keeps simultaneous opening confirmations independent on pause, reconnect and dissolution", () => {
     const a = start(), b = start();
     manager.disconnectPlayer(b.playerId);
-    vi.advanceTimersByTime(PEEK_MS);
+    vi.advanceTimersByTime(120_000);
+    expect(manager.getPublicState(a.roomCode).night).toMatchObject({ step: "peek", paused: false });
+    for (const p of manager.getRoom(a.roomCode)!.players) manager.nightAct(a.roomCode, p.id, p.sessionToken, "peek");
     expect(manager.getPublicState(a.roomCode).night?.step).toBe("bow");
     expect(manager.getPublicState(b.roomCode).night).toMatchObject({ step: "peek", paused: true });
     manager.rejoinRoom(b.roomCode, b.playerId, b.sessionToken);
     manager.dissolveRoom(a.roomCode, a.playerId, a.sessionToken);
-    vi.advanceTimersByTime(PEEK_MS);
+    vi.advanceTimersByTime(120_000);
+    expect(manager.getPublicState(b.roomCode).night).toMatchObject({ step: "peek", paused: false });
+    for (const p of manager.getRoom(b.roomCode)!.players) manager.nightAct(b.roomCode, p.id, p.sessionToken, "peek");
     expect(manager.getPublicState(b.roomCode).night?.step).toBe("bow");
     vi.advanceTimersByTime(180_000);
-    expect(manager.getPublicState(b.roomCode).phase).toBe("team");
+    expect(manager.getPublicState(b.roomCode).night?.step).toBe("bow");
   });
 
   it("frees empty lobbies after five minutes and abandoned games after ten", () => {

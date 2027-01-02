@@ -1,11 +1,10 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from "vitest";
 import {RoomManager} from "./roomManager";import {snapshotRoom,parseRoomSnapshot} from "./infrastructure/roomSnapshot";
 import {profile,profileSchema,sideCounts,type TableProfile} from "../shared/tableProfile";
-import {DAWN_MS,LOOK_MS} from "../shared/night";
+import {DAWN_MS} from "../shared/night";
 describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
  let m:RoomManager;beforeEach(()=>{vi.useFakeTimers();m=new RoomManager([],undefined,{revealDurationMs:5,resultDurationMs:5,proposalResultDurationMs:5},{privateTable:true})});afterEach(()=>{m.close();vi.useRealTimers()});
  // The opening night is a live ritual: look, bow, then every called role raises for its look.
- // Timers are fake, so the short windows are simply run out.
  function dawn(manager:RoomManager,c:string,ids:{playerId:string;sessionToken:string}[]){
    for(let guard=0;guard<40&&manager.getRoom(c)!.phase==="reveal";guard++){
      const night=manager.getPublicState(c).night;
@@ -14,7 +13,7 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
      else if(night.step==="dawn")vi.advanceTimersByTime(DAWN_MS+1);
      else{
        for(const u of ids){const mine=manager.getPrivateState(c,u.playerId).night;if(mine?.called&&!mine.raised)manager.nightAct(c,u.playerId,u.sessionToken,"rise");}
-       if(manager.getPublicState(c).night?.looking)vi.advanceTimersByTime(LOOK_MS+1);
+       for(const u of ids)if(manager.getPrivateState(c,u.playerId).night?.raised)manager.nightAct(c,u.playerId,u.sessionToken,"lower");
      }
    }
    expect(manager.getRoom(c)!.phase).toBe("team");
@@ -78,6 +77,9 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
        phase: "result", winner: "evil", winnerDetails: { kind, targetPlayerId: target.id },
      });
      expect(strike).toThrow();
+     const totals = m.getPublicState(c).players;
+     expect(totals.filter(p => p.record?.wins === (role === "merlin" ? 2 : 1))).toHaveLength(2);
+     expect(totals.filter(p => p.record?.losses === 1)).toHaveLength(3);
      m.restartRoom(c, h.playerId, h.sessionToken);
      expect(m.getPublicState(c)).toMatchObject({ phase: "lobby", winner: null, revealedRoles: [], rejectCount: 0, score: { fail: 0 } });
      expect(m.getPublicState(c).winnerDetails).toBeUndefined();
@@ -87,6 +89,7 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
      const { c } = winForEvil(kind, { ...profile(5), kind: "custom", roles: ["minion", "minion", "servant", "servant", "servant"] });
      vi.advanceTimersByTime(6);
      expect(m.getPublicState(c)).toMatchObject({ phase: "result", winner: "evil", winnerDetails: { kind } });
+     expect(m.getPublicState(c).players.filter(p => p.record?.wins === 1)).toHaveLength(2);
    });
  });
  it("私有视野、断线与时间不代投；服务器原快照保存已提交选择",()=>{const {c,h,ids,room,propose,vote,mission}=setup(profile(5));const t=propose();const p=ids[1];m.submitVote(c,p.playerId,p.sessionToken,false);m.disconnectPlayer(p.playerId);vi.advanceTimersByTime(3600000);expect(room.votes.size).toBe(1);expect(room.votes.get(p.playerId)).toBe(false);const saved=parseRoomSnapshot(snapshotRoom(room,null));const other=new RoomManager([],undefined,{}, {privateTable:true});try{other.restoreRooms([saved],Date.now());for(const u of ids)other.rejoinRoom(c,u.playerId,u.sessionToken);expect(other.getRoom(c)?.votes.get(p.playerId)).toBe(false);expect(other.getPrivateState(c,p.playerId).role).toBe(m.getPrivateState(c,p.playerId).role)}finally{other.close()}
@@ -202,7 +205,7 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
      expect([...mine.lit].sort()).toEqual(evil.filter(o => o.id !== p.id).map(o => o.id).sort());
    }
    for (const p of room.players.filter(p => !evil.includes(p))) expect(m.getPrivateState(c, p.id).night).toMatchObject({ called: false, raised: false, lit: [], flame: null });
-   vi.advanceTimersByTime(LOOK_MS + 1);
+   for (const p of evil) act(p.id, "lower");
    expect(m.getPublicState(c).night).toMatchObject({ step: "gun", raised: 0, looking: false });
 
    const assassin = room.players.find(p => p.role === "assassin")!;
@@ -210,8 +213,9 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
    const servants = room.players.filter(p => p.role === "servant");
    expect(m.getPrivateState(c, assassin.id).night).toMatchObject({ called: true, raised: false });
    expect(m.getPrivateState(c, merlin.id).night).toMatchObject({ called: false, lit: [], flame: null });
-   // The call window closes on its own: everyone called still gets their one look.
-   vi.advanceTimersByTime(10_000);
+   vi.advanceTimersByTime(60_000);
+   expect(m.getPublicState(c).night).toMatchObject({ step: "gun", raised: 0, looking: false });
+   act(assassin.id, "rise");
    expect(m.getPublicState(c).night).toMatchObject({ step: "gun", raised: 1, looking: true });
    expect(m.getPrivateState(c, assassin.id).night).toMatchObject({ called: true, raised: true, flame: "red", lit: [evil.find(p => p !== assassin)!.id] });
    act(assassin.id, "lower");
@@ -286,7 +290,7 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
      else if (p.role === "servant") expect(mine).toMatchObject({ flame: "gold" });
      else expect(mine).toMatchObject({ flame: null, lit: [] });
    }
-   vi.advanceTimersByTime(LOOK_MS + 1);
+   ids.forEach(u => m.nightAct(c, u.playerId, u.sessionToken, "lower"));
    expect(m.getPublicState(c).night).toMatchObject({ step: "dawn" });
    vi.advanceTimersByTime(DAWN_MS + 1);
    expect(room.phase).toBe("team");
@@ -315,10 +319,13 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
    expect(restored.phase).toBe("reveal");
    // The saved night is brought back and parked until every seat is back, then resumes its call.
    expect(restored.night?.plan[restored.night.index]).toBe("evil");
-   expect(m.getPublicState(c)).toMatchObject({ night: { step: "evil", paused: false }, timer: { kind: "reveal", deadline: Date.now() + 10_000 } });
-   vi.advanceTimersByTime(10_000);
+   expect(m.getPublicState(c)).toMatchObject({ night: { step: "evil", paused: false }, timer: null });
+   vi.advanceTimersByTime(60_000);
+   expect(m.getPublicState(c).night).toMatchObject({ step: "evil", looking: false });
+   const called = ids.filter(u => m.getPrivateState(c, u.playerId).night?.called);
+   called.forEach(u => m.nightAct(c, u.playerId, u.sessionToken, "rise"));
    expect(m.getPublicState(c).night).toMatchObject({ step: "evil", looking: true });
-   vi.advanceTimersByTime(LOOK_MS + 1);
+   called.forEach(u => m.nightAct(c, u.playerId, u.sessionToken, "lower"));
    expect(m.getPublicState(c).night).toMatchObject({ step: "gun" });
    expect(restored.phase).toBe("reveal");
  });
@@ -376,5 +383,5 @@ describe("私人单桌（原 RoomManager 与 SQLite 快照接口）",()=>{
 
  it("平票以及确认 1 秒提示不代投",()=>{const r=profile(6);r.kind="custom";r.seconds=1;const t=setup(r);t.propose();vi.advanceTimersByTime(3000);expect(t.room.votes.size).toBe(0);t.vote(id=>t.ids.slice(0,3).some(x=>x.playerId===id));expect(t.room.phase).toBe("proposalResult")});
  it("原版强制出队/任选任务，双失败门槛",()=>{const t=setup(profile(7,"original"));for(let j=0;j<6;j++){t.propose(3);t.vote(()=>false);vi.advanceTimersByTime(6)}const bad=t.room.players.find(p=>p.role==="assassin")!.id;const team=[bad,...t.room.players.filter(p=>p.id!==bad).map(p=>p.id)].slice(0,4);t.propose(3,team);expect(t.room.phase).toBe("mission");t.mission(team,[bad]);expect(t.room.score.success).toBe(1)});
- it("拒绝错牌、非主持设置、入桌中开第二张桌和私桌 AI",()=>{const r=profile(5);expect(profileSchema.safeParse({...r,roles:r.roles.slice(1)}).success).toBe(false);const {c,ids,h}=setup(r);expect(()=>m.configureTable(c,ids[1].playerId,ids[1].sessionToken,r)).toThrow();expect(()=>m.createRoom("X")).toThrow();expect(m.roomCodes()).toEqual([c]);expect(()=>m.addAIPlayers(c,h.playerId,h.sessionToken,1)).toThrow()});
+ it("拒绝错牌、非主持设置、入桌中开第二张桌和中途添加 NPC",()=>{const r=profile(5);expect(profileSchema.safeParse({...r,roles:r.roles.slice(1)}).success).toBe(false);const {c,ids,h}=setup(r);expect(()=>m.configureTable(c,ids[1].playerId,ids[1].sessionToken,r)).toThrow();expect(()=>m.createRoom("X")).toThrow();expect(m.roomCodes()).toEqual([c]);expect(()=>m.addAIPlayers(c,h.playerId,h.sessionToken,1)).toThrow()});
 });

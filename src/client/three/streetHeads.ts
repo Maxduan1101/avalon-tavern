@@ -1,312 +1,431 @@
+import { paint, gradient, surface } from "./sculpt";
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { joint, loft, oval, part } from "./snowHeads";
 
 type StreetAvatar = "kid" | "phone";
 type Point = [number, number, number];
-type Section = [...Point, width: number, depth: number];
+type Knot = [...Point, number, number?];
 const sides = [-1, 1] as const;
-const ink = 0x271521, hair = 0x161521, black = 0x0c0b14, snow = 0xfffcf3;
-const peach = 0xffc299, ivory = 0xffd3b4;
-const sphere = new T.SphereGeometry(1, 20, 14);
-const bead = new T.SphereGeometry(1, 12, 8);
-const stud = new T.SphereGeometry(1, 9, 6);
-const paints = new Map<number, T.MeshStandardMaterial>();
-
-function group(g: T.Group, x: number, y: number, z: number) {
-  const child = new T.Group();
-  child.position.set(x, y, z);
-  g.add(child);
-  return child;
+const { sin, cos, abs, PI, sqrt, exp } = Math;
+const { lerp, smoothstep } = T.MathUtils;
+const ink = 0x302032, peach = 0xffd1af, ivory = 0xffe5d6, cloud = 0xfffdfa;
+const blue = 0x4773a8, indigo = 0x253959, saffron = 0xffd375, red = 0xc33d42;
+// Use one closed cheek surface for the complexion and each layer of painted detail.
+// The superellipse keeps the jaw round without flattening the face in profile.
+const power=(x:number)=>Math.sign(x)*abs(x)**(2/2.28);
+function point(x:number,y:number,offset:number):Point{
+  const z=.112+.49*Math.max(0,1-abs(x/.576)**2.28-abs((y+.041)/.512)**2.28)**(1/2.28);
+  return [x,y,z+offset];
+}
+function dot(g:T.Group,color:number,x:number,y:number,w:number,h:number,z:number,n=16,m=3) {
+  return surface(g,color,n,m,(u,v)=>point(x+w*v*sin(2*PI*u),y+h*v*cos(2*PI*u),z));
+}
+function pen(g:T.Group,color:number,side:number,depth:number,...pts:Point[]) {
+  const arc=new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(...p)),false,"catmullrom",.35);
+  surface(g,color,pts.length*3,2,(u,v)=>{
+    const p=arc.getPoint(u), t=arc.getTangent(u);
+    const r=(v*2-1)*p.z/Math.hypot(t.x,t.y);
+    return point(side*(p.x-r*t.y),p.y+r*t.x,depth);
+  },side<0);
 }
 
-function part(g: T.Group, color: number, shape: T.BufferGeometry, x = 0, y = 0, z = 0) {
-  if (!paints.has(color)) paints.set(color, new T.MeshStandardMaterial({ color }));
-  const mesh = new T.Mesh(shape, paints.get(color));
-  mesh.position.set(x, y, z);
-  g.add(mesh);
-  return mesh;
+function eye(head:T.Group,s:number,kid:boolean) {
+  const opened=joint(head,0,0,0), wink=joint(head,0,0,0);
+  opened.userData={eye:s,closed:false};
+  wink.userData={eye:s,closed:true};
+  wink.visible=false;
+  const x=kid?.219:.236, y=kid?-.147:-.185, h=kid?.136:.108;
+  const irisX=s*(x-.012), irisY=y-(kid?.006:.012);
+  const liner=kid?0x41212a:0x312237;
+  const eyeWhite=surface(opened,cloud,28,10,(u,v)=>{
+    const t=2*u-1, arch=sqrt(1-t*t);
+    const yy=kid ? y+.01*t+h*arch*(2*v-1) : y+.002*t+h*arch*(1.81*v-1.04);
+    return point(s*(x+.141*t),yy,.003);
+  },s<0);
+  const pearl=new T.Color(cloud), ash=new T.Color(0xc3c1d1), tint=new T.Color();
+  paint(eyeWhite,(_,yy)=>tint.lerpColors(pearl,ash,smoothstep((yy-y)/h,.32,.85)));
+  const iris=dot(opened,cloud,irisX,irisY,kid?.082:.087,h*.904,.006,28,10);
+  const shade=new T.Color(kid?0x391f28:0x28213a), jewel=new T.Color(kid?0xb45e32:0x746caa);
+  const glow=new T.Color(kid?0xffbf5e:0x91e2fc);
+  paint(iris,(_,yy,_z,i)=>{
+    const t=(irisY-yy)/h;
+    return tint.lerpColors(shade,jewel,smoothstep(t,-.39,.69))
+      .lerp(glow,smoothstep(t,.48,.86)).lerp(shade,smoothstep(i/29,8,10));
+  });
+  dot(opened,0x221a2a,irisX,irisY+.019,.047,h*.64,.008,22,6);
+  dot(opened,cloud,irisX-.03,irisY+.048,.024,.024,.010);
+  dot(opened,kid?0xffdeb3:0xaecfff,irisX+.043,irisY-.018,.01,.009,.010);
+  dot(opened,kid?0xffc079:0xa8eeff,irisX-.023,irisY-h*.585,.018,.009,.010);
+  if(kid){
+    pen(opened,liner,s,.013,[.078,-.141,.001],[.102,-.076,.005],[.168,-.019,.011],
+      [.241,-.006,.014],[.313,-.034,.014],[.36,-.125,.001]);
+    pen(head,ink,s,.005,[.093,.037,.001],[.159,.084,.022],[.215,.089,.019],[.317,.025,.001]);
+  }else{
+    pen(opened,liner,s,.013,[.096,-.186,.001],[.145,-.126,.012],[.227,-.099,.018],
+      [.317,-.112,.021],[.377,-.14,.012],[.405,-.137,.001]);
+    pen(opened,liner,s,.013,[.33,-.12,.009],[.362,-.15,.013],[.378,-.182,.001]);
+    pen(head,0x44304a,s,.005,[.098,-.008,.001],[.164,.023,.009],[.238,.042,.013],[.349,.026,.001]);
+  }
+  pen(wink,liner,s,.006,[x-.114,y-.021,.001],[x-.063,y+.026,.016],[x+.019,y+.043,.02],
+    [x+.093,y+.02,.012],[x+.132,y-.013,.001]);
+  pen(wink,0xdc8e87,s,.005,[x-.044,y-.038,.001],[x+.008,y-.022,.006],[x+.091,y-.034,.001]);
 }
 
-function oval(g: T.Group, color: number, x: number, y: number, z: number, w: number, h: number, d: number, tilt = 0) {
-  const size = Math.max(w, h, d);
-  const mesh = part(g, color, size > .13 ? sphere : size > .055 ? bead : stud, x, y, z);
-  mesh.scale.set(w, h, d);
-  mesh.rotation.z = tilt;
-  return mesh;
+function mouth(head:T.Group,kid:boolean) {
+  const smile=joint(head,0,0,0), laugh=joint(head,0,0,0);
+  smile.userData.mouth="smile";
+  laugh.userData.mouth="laugh";
+  laugh.visible=false;
+  if(kid) pen(smile,0x883f39,1,.005,[-.09,-.341,.001],[-.047,-.354,.007],[.007,-.352,.008],[.068,-.33,.008],[.105,-.307,.001]);
+  else pen(smile,0x98495b,1,.005,[-.073,-.344,.001],[-.011,-.363,.008],[.041,-.361,.007],[.079,-.337,.001]);
+  const lip=(color:number,w:number,y:number,h:number,arch:number,z:number)=>{
+    surface(laugh,color,24,6,(u,v)=>{
+      const x=u*2-1, a=1-x*x;
+      return point((kid?1:.76)*x*w,y+lerp(-h*a**.72,arch*a,v),z);
+    });
+  };
+  lip(0x73293c,.134,-.316,.118,-.012,.004);
+  lip(0xef7681,.105,-.38,.046,.017,.007);
+  lip(cloud,.113,-.327,.023,-.009,.008);
 }
 
-// Elliptical sections keep the hair locks broad at the roots, sharp at the tip
-// and fully dimensional when the player turns away from the camera.
-function lock(g: T.Group, color: number, knots: Section[], facets = 9) {
-  const path = new T.CatmullRomCurve3(knots.map(([x,y,z]) => new T.Vector3(x,y,z)));
-  const steps = (knots.length - 1) * 3;
-  const points: T.Vector3[] = [], indices: number[] = [];
-  const axis = new T.Vector3(0, 0, 1);
-  for (let i = 0; i <= steps; i++) {
-    const center = path.getPoint(i / steps), tangent = path.getTangent(i / steps);
-    const side = new T.Vector3().crossVectors(tangent, axis).normalize();
-    const normal = new T.Vector3().crossVectors(tangent, side);
-    const a = Math.min(Math.floor(i / 3), knots.length - 2);
-    const width = T.MathUtils.lerp(knots[a][3], knots[a+1][3], i / 3 - a);
-    const depth = T.MathUtils.lerp(knots[a][4], knots[a+1][4], i / 3 - a);
-    for (let j = 0; j < facets; j++) {
-      const phi = j * 2 * Math.PI / facets;
-      points.push(center.clone().addScaledVector(side, width * Math.cos(phi)).addScaledVector(normal, depth * Math.sin(phi)));
-      const p = i * facets + j, q = i * facets + (j+1) % facets;
-      if (i < steps) indices.push(p,q,p+facets,q,q+facets,p+facets);
+function face(head:T.Group,kid:boolean) {
+  const skin=kid?peach:ivory;
+  const shell=surface(head,skin,76,44,(u,v)=>{
+    const a=2*PI*(u-.5), b=PI*(v-.5);
+    return [.576*power(sin(a)*cos(b)),-.041+.512*power(sin(b)),.112+.49*power(cos(a)*cos(b))];
+  });
+  const tone=new T.Color(), base=new T.Color(skin), blush=new T.Color(kid?0xff827c:0xff969a);
+  const shade=new T.Color(kid?0xf5aa8c:0xf5bfaf);
+  paint(shell,(x,y,z)=>{
+    const cheek=exp(-(((abs(x)-.323)/.125)**2+((y+.296)/.058)**2));
+    return tone.lerpColors(base,shade,.75*smoothstep(y,-.08,.206)+.36*smoothstep(-y,.38,.55))
+      .lerp(blush,.77*cheek*smoothstep(z,.23,.4));
+  });
+  for(const s of sides) {
+    const ear=joint(head,s*.553,-.164,.073);
+    ear.rotation.y=s*.55;
+    oval(ear,skin,0,0,0,.115,.141,.078,-s*.24);
+    oval(ear,kid?0xe88368:0xe99382,.014*s,.006,.045,.077,.094,.037,-s*.28);
+    oval(ear,kid?0xffaa82:0xffb4a0,.011*s,-.019,.062,.06,.055,.025,-s*.21);
+    oval(ear,skin,-s*.041,-.029,.073,.044,.036,.022);
+    eye(head,s,kid);
+    for(let i=0;i<3;i++) {
+      const x=.28+.037*i;
+      pen(head,kid?0xd07662:0xe69798,s,.004,[x-.011,-.326,.001],[x,-.308,.005],[x+.018,-.292,.001]);
     }
   }
-  for (let j = 1; j < facets-1; j++) {
-    const end = steps * facets;
-    indices.push(0,j+1,j, end,end+j,end+j+1);
-  }
-  const shape = new T.BufferGeometry().setFromPoints(points).setIndex(indices);
-  shape.computeVertexNormals();
-  return part(g, color, shape);
+  if(kid) pen(head,0xe69774,1,.003,[-.026,-.248,.001],[-.01,-.23,.007],[.024,-.228,.002]);
+  else dot(head,0x785263,.384,-.25,.009,.009,.005);
+  mouth(head,kid);
 }
 
-function stroke(g: T.Group, color: number, radius: number, ...points: Point[]) {
-  const curve = new T.CatmullRomCurve3(points.map(p => new T.Vector3(...p)));
-  return part(g, color, new T.TubeGeometry(curve, 4 * (points.length - 1), radius, 7));
-}
+// Rounded nape with a high hairline in front. The bangs wrap around both
+// this shell and the forehead, keeping the silhouette solid as the head turns.
+function hair(head:T.Group,kid:boolean) {
+  const dark=kid?0x100f1f:0x13152a, light=kid?0x2a273c:0x363752;
+  const cap=surface(head,dark,76,28,(u,v)=>{
+    const a=2*PI*(u-.5), lower=.12-1.62*smoothstep(abs(a),.66,1.61);
+    const b=lerp(lower,PI/2,v);
+    return [.642*sin(a)*cos(b),.067+.616*sin(b),-.066+.602*cos(a)*cos(b)];
+  });
+  gradient(cap,dark,light,-.12,.69);
+  const tuft=(g:T.Group,ks:Knot[],facets=12)=>{
+    const strand=loft(g,dark,ks,facets);
+    const root=new T.Color(dark), tip=new T.Color(light), luster=new T.Color(kid?0x795963:0x7583ac);
+    const color=new T.Color(), side=ks.at(-1)![0]>ks[0][0]?-1:1;
+    // Dye a crescent on the upper edge of each swept lock.
+    paint(strand,(_,y,_z,i)=>{
+      const a=(i%facets)*2*PI/facets;
+      const ridge=Math.max(0,cos(a)*side*.78+sin(a)*.626)**7;
+      const t=Math.floor(i/facets)/((ks.length-1)*3);
+      return color.lerpColors(root,tip,smoothstep(y,-.19,.69))
+        .lerp(luster,.7*ridge*sin(PI*t)**2);
+    });
+  };
+  for(const s of sides) {
+    const mirror=(ks:Knot[])=>tuft(head,ks.map(([x,y,z,w,d])=>[x*s,y,z,w,d]));
+    mirror([[.357,.339,.061,.113,.104],[.521,.153,.104,.134,.156],
+      [.54,-.069,.182,.089,.101],[.502,-.21,.237,.001]]);
 
-function face(g: T.Group, kid: boolean) {
-  const skin = kid ? peach : ivory;
-  const profile = [
-    [0,-.451], [.174,-.426], [.326,-.361], [.419,-.272], [.471,-.144], [.48,.068],
-    [.455,.235], [.379,.358], [.239,.456], [0,.49],
-  ];
-  const jaw = new T.LatheGeometry(new T.SplineCurve(profile.map(([r, y]) => new T.Vector2(r, y))).getPoints(24), 30);
-  const p = jaw.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i), chin = T.MathUtils.smoothstep(-y, .06, .46);
-    p.setXYZ(i, p.getX(i) * (1 + (kid ? .07 : -.06) * chin), y, p.getZ(i) * .94 + .024 + .134 * chin);
-  }
-  jaw.computeVertexNormals();
-  // The lathe repeats its front meridian. Blend the normals across that seam.
-  const normals = jaw.attributes.normal;
-  for (let i=0;i<25;i++) {
-    const j = p.count-25+i;
-    const n = new T.Vector3().fromBufferAttribute(normals,i)
-      .add(new T.Vector3().fromBufferAttribute(normals,j)).normalize();
-    normals.setXYZ(i,n.x,n.y,n.z);
-    normals.setXYZ(j,n.x,n.y,n.z);
-  }
-  part(g, skin, jaw);
-  for (const s of sides) {
-    const ear = group(g, .474*s, -.126, .031);
-    ear.rotation.y = .34*s;
-    oval(ear, skin, 0, 0, 0, .111, .138, .081, -.41*s);
-    oval(ear, 0xe48373, .019*s, .006, .047, .071, .093, .038, -.43*s);
-    oval(ear, 0xffab8e, .009*s, -.004, .061, .058, .071, .03, -.45*s);
-    oval(ear, skin, -.033*s, -.039, .066, .052, .042, .03);
-    const blush = group(g, .296*s, -.19, .372);
-    blush.rotation.y = .69*s;
-    oval(blush, kid ? 0xff9983 : 0xffb69e, 0, 0, 0, .096, .041, .018, -.15*s);
-    if (kid) {
-      for (const i of [-1,0,1]) {
-        oval(blush, 0xb55150, i*.043, -.003, .018, .006, .031 - .006*Math.abs(i), .005, .96*s);
-      }
+    if(kid) {
+      mirror([[.275,.12,-.146,.243,.307],[.518,.154,-.131,.225,.365],
+        [.776,.142-.047*s,-.247,.142,.247],[1,.052-.084*s,-.455,.001]]);
+      mirror([[.294,-.043,-.208,.188,.208],[.515,-.096,-.235,.152,.193],
+        [.708,-.139,-.319,.085,.129],[.856,-.252,-.431,.001]]);
+      mirror([[.209,-.169,-.234,.129,.174],[.412,-.236,-.294,.104,.172],[.637,-.361,-.423,.001]]);
+      mirror([[.065,.204,-.327,.193,.183],[.257,.307,-.476,.242,.241],[.492,.395,-.586,.156,.131],[.722,.33,-.791,.001]]);
+      mirror([[.021,-.006,-.431,.191,.174],[.193,-.023,-.573,.207,.185],[.44,-.069,-.643,.117,.142],[.646,-.211,-.805,.001]]);
+    }else{
+      mirror([[.069,.615,.057,.041,.038],[.371,.496,.159,.125,.105],[.557,.268,.206,.115,.129],
+        [.575,.046,.237,.082,.096],[.543,-.168,.249,.001]]);
     }
   }
-  oval(g, kid ? 0xee9473 : 0xf7b899, 0, -.159, .476, .036, .029, .037);
-  oval(g, skin, 0, -.149, .488, .03, .028, .029);
+  if(!kid) {
+    // Sweep curled locks up to the crown, narrowing into the nape.
+    for(let k=-6;k<=6;k++){
+      const a=PI+k*.325, end=-.94+.126*abs(k)+.061*sin(k*9);
+      const strand=surface(head,dark,14,19,(u,v)=>{
+        const elevation=lerp(end,1.48,v);
+        const fullness=smoothstep(v,0,.271);
+        const angle=a-.24*fullness*sin(2*PI*u)-.097*v;
+        const swell=sin(PI*v)**.69;
+        const r=cos(elevation)*(.637-.083*cos(2*PI*u)*swell-.067*smoothstep(v,.492,.94));
+        return [r*sin(angle),.067+.613*sin(elevation),-.057+r*.969*cos(angle)];
+      });
+      const root=new T.Color(dark), tip=new T.Color(light), gloss=new T.Color(0x61759f);
+      const tone=new T.Color();
+      paint(strand,(x,y,_z,i)=>{
+        const edge=sin(PI*(i%15)/14)**5;
+        const band=exp(-(((y-.31+.12*x*x)/.062)**2));
+        return tone.lerpColors(root,tip,smoothstep(y,-.237,.612)).lerp(gloss,edge*(.045+.45*band));
+      });
+    }
+  }
+  const crown=joint(head,-.037,.447,-.084,"wiggle");
+  if(kid){
+    tuft(crown,[[.046,-.063,.044,.229,.298],[.038,.102,.045,.237,.308],
+      [-.064,.325,-.073,.166,.213],[-.34,.481,-.315,.001]],16);
+    tuft(head,[[-.101,.318,-.032,.222,.301],[-.359,.449,-.025,.211,.253],
+      [-.636,.58,-.029,.141,.206],[-.952,.532,-.135,.001]],16);
+    tuft(head,[[.057,.298,-.067,.207,.261],[.298,.392,.046,.211,.296],
+      [.477,.35,.038,.145,.243],[.686,.19,-.166,.001]]);
+    tuft(head,[[-.119,.345,-.307,.178,.183],[-.256,.519,-.429,.127,.165],[-.505,.661,-.533,.001]]);
+    tuft(crown,[[-.043,.138,.131,.012],[-.191,.341,.082,.01],[-.399,.404,.018,.001]],6);
+    tuft(head,[[-.407,.173,.142,.014],[-.635,.349,.167,.011],[-.857,.398,.117,.001]],6);
+    tuft(head,[[.221,.417,.106,.013],[.468,.598,.06,.01],[.683,.683,-.081,.001]],6);
+  }else{
+    tuft(crown,[[.045,.131,.018,.102,.116],[-.037,.229,.049,.059,.073],
+      [-.174,.301,.087,.032,.042],[-.271,.244,.137,.001]]);
+    tuft(crown,[[.026,.097,.007,.088,.085],[.059,.239,.029,.037,.042],[.193,.304,.038,.001]]);
+  }
+
+  // Staggered strands. Cross-sections use the local face depth, not a
+  // single planar fringe. A narrow blue reflection runs across the bangs.
+  const bang=(knots:Point[],layer:number)=>{
+    const rows=[new T.Vector3(.012,.682,.004),...knots.map(p=>new T.Vector3(...p))];
+    const spine=new T.CatmullRomCurve3(rows,false,"catmullrom",.36);
+    const strand=surface(head,dark,16,24,(u,v)=>{
+      const row=spine.getPoint(v);
+      const a=(u-.5)*2*PI, x=row.x+row.z*sin(a), y=row.y;
+      const skull=-.057+.618*sqrt(Math.max(.001,1-(x/.642)**2-((y-.067)/.616)**2));
+      const skin=y>.48?0:point(x,y,0)[2];
+      const z=.5*(skull+skin+Math.hypot(skull-skin,.06));
+      const swell=.75*Math.min(row.z,.139);
+      const slope=smoothstep(v,0,.42);
+      const relief=(.026+layer)*slope+swell*(cos(a)-.56);
+      return [x,y+.324*relief*(1-slope),z-.026*(1-slope)+relief];
+    },true);
+    const base=new T.Color(dark), top=new T.Color(light), glow=new T.Color(kid?0x826472:0x8597ca);
+    const color=new T.Color();
+    paint(strand,(x,y,_z,i)=>{
+      const side=(i%17)/16-.5;
+      const rim=Math.max(0,cos(2*PI*side))**3;
+      const t=y-.308+.485*x*x;
+      const shine=exp(-((t/.051)**2));
+      const glint=exp(-(((t+.034)/.013)**2+((x+.226)/.048)**2));
+      const thread=exp(-(((side+.134)/.031)**2+((t+.019)/.149)**2));
+      return color.lerpColors(base,top,smoothstep(y,-.21,.57))
+        .lerp(glow,(.063+.43*shine+.48*glint)*rim+.16*thread);
+    });
+  };
+  for(const s of sides) bang([[s*.22,.545,.052],[s*.392,.321,.161],[s*.483,.064,.107],
+    [s*.488,kid?-.066:-.275,.001]],.005);
+  if(kid) {
+    bang([[-.082,.58,.043],[-.236,.32,.16],[-.334,.139,.063],[-.365,-.006,.001]],.019);
+    bang([[.169,.55,.077],[.312,.357,.153],[.366,.158,.064],[.309,.038,.001]],.021);
+    bang([[.124,.58,.078],[.133,.35,.139],[.096,.18,.073],[.039,.003,.001]],.033);
+    bang([[-.044,.613,.054],[-.101,.366,.161],[-.109,.192,.097],[-.072,-.029,.001]],.046);
+  }else{
+    bang([[.08,.563,.067],[-.15,.4,.162],[-.314,.17,.13],[-.374,-.05,.073],[-.412,-.189,.001]],.02);
+    bang([[.166,.524,.089],[.341,.348,.158],[.402,.101,.104],[.399,-.119,.001]],.026);
+    bang([[.116,.554,.031],[.217,.382,.137],[.26,.124,.132],[.337,-.096,.001]],.042);
+    bang([[.034,.621,.052],[.025,.376,.159],[-.03,.122,.133],[-.175,-.082,.001]],.043);
+    bang([[.031,.567,.063],[-.124,.366,.141],[-.206,.143,.128],[-.238,-.034,.063],[-.317,-.101,.001]],.05);
+    bang([[.021,.579,.034],[.13,.346,.092],[.115,.122,.084],[.041,-.162,.001]],.067);
+    bang([[.124,.447,.021],[.212,.226,.049],[.208,.046,.039],[.226,-.093,.001]],.076);
+  }
 }
 
-function wink(g: T.Group) {
-  const eye = group(g, -.188, -.041, .434);
-  eye.userData.blink = true;
-  eye.rotation.y = -.38;
-  oval(eye, 0x582b29, 0, 0, 0, .143, .168, .059, -.14);
-  oval(eye, snow, .004, -.007, .007, .137, .157, .059, -.14);
-  oval(eye, 0x291823, .049, -.009, .056, .056, .092, .022);
-  oval(eye, 0x824232, .049, -.039, .065, .047, .056, .016);
-  oval(eye, black, .049, .009, .07, .041, .066, .016);
-  oval(eye, snow, .029, .039, .086, .016, .022, .008);
-  oval(eye, snow, .073, -.062, .08, .009, .009, .006);
-  lock(g, 0x442227, [[.089,-.09,.473,.004,.004],[.151,-.041,.458,.019,.014],
-    [.232,-.037,.424,.022,.016],[.314,-.085,.367,.016,.012],[.345,-.116,.335,.002,.002]]);
-  lock(g, 0x9d5245, [[.092,-.046,.477,.002,.002],[.174,.009,.452,.008,.007],[.282,-.021,.393,.001,.001]]);
-  for (const s of sides) {
-    const rise = s > 0 ? .177 : .21;
-    lock(g, ink, [[s*.094,rise-.052,.461,.006,.005],[s*.172,rise,.428,.018,.019],
-      [s*.241,rise-.006,.394,.021,.019],[s*.331,rise-.082,.344,.003,.003]]);
-  }
-  stroke(g,0x682d29,.011,[-.092,-.263,.487],[-.025,-.274,.496],[.057,-.258,.494],[.123,-.219,.482]);
-}
-
-function wildHair(g: T.Group) {
-  oval(g, black, 0, .139, -.103, .561, .51, .497);
-  oval(g, hair, .094, .313, .045, .41, .31, .394);
-  oval(g, hair, -.015, .347, .258, .311, .18, .182, .29);
-  // A hooked crown and opposing swept locks give the silhouette its asymmetry.
-  const crown = group(g, -.042, .426, -.066);
-  crown.userData.wiggle = true;
-  lock(crown, hair, [[.061,-.061,0,.191,.256],[.036,.127,.036,.19,.221],
-    [-.061,.292,.039,.131,.147],[-.264,.452,.045,.003,.003]], 12);
-  lock(crown, 0x433940, [[.14,.226,.097,.004,.005],[.037,.342,.086,.022,.02],[-.251,.444,.051,.002,.002]]);
-  lock(g, hair, [[-.119,.33,-.029,.244,.285],[-.352,.438,-.035,.205,.242],
-    [-.608,.498,-.062,.133,.152],[-.891,.461,-.11,.003,.003]], 12);
-  lock(g, 0x443842, [[-.318,.597,.094,.003,.006],[-.532,.627,.04,.025,.033],[-.86,.477,-.067,.003,.003]]);
-  lock(g, black, [[-.26,.112,-.143,.23,.267],[-.512,.12,-.113,.209,.229],
-    [-.756,.101,-.164,.127,.122],[-.949,.026,-.199,.003,.003]], 12);
-  lock(g, 0x302e3b, [[-.422,.311,-.045,.003,.003],[-.645,.27,-.082,.022,.027],[-.919,.046,-.16,.003,.003]]);
-  lock(g, hair, [[.301,.129,-.1,.215,.269],[.524,.124,-.083,.17,.218],
-    [.736,.116,-.13,.088,.133],[.911,.042,-.154,.003,.003]], 12);
-  lock(g, 0x40323a, [[.436,.279,.023,.003,.003],[.593,.26,.007,.022,.022],[.869,.076,-.096,.003,.003]]);
-  for (const s of sides) {
-    lock(g, black, [[.23*s,-.063,-.168,.203,.21],[.503*s,-.092,-.207,.136,.176],
-      [(s===1?.793:.692)*s,-.21,-.241,.003,.003]]);
-    lock(g, hair, [[.149*s,-.157,-.19,.136,.191],[.329*s,-.228,-.239,.086,.116],[.562*s,-.327,-.304,.002,.002]]);
-    lock(g, black, [[.231*s,.043,-.327,.229,.19],[.355*s,.178,-.497,.16,.141],[.618*s,.143,-.624,.002,.002]]);
-    lock(g, hair, [[.221*s,.299,-.257,.189,.207],[.31*s,.419,-.434,.14,.149],[.44*s,.516,-.662,.003,.003]]);
-    lock(g, black, [[.399*s,.179,.104,.128,.143],[.442*s,.061,.164,.086,.089],[.456*s,-.063,.181,.004,.003]]);
-  }
-  lock(g, black, [[-.061,.04,-.364,.187,.144],[-.029,-.125,-.472,.112,.098],[.086,-.263,-.571,.002,.002]]);
-  // Four separate bangs let the raised eyebrow peek through.
-  lock(g, hair, [[-.153,.408,.214,.15,.149],[-.227,.315,.362,.13,.094],
-    [-.128,.158,.463,.078,.057],[-.072,.058,.494,.003,.002]]);
-  lock(g, black, [[.192,.413,.202,.178,.178],[.113,.294,.35,.124,.112],
-    [.051,.177,.455,.07,.052],[.038,.063,.496,.002,.002]]);
-  lock(g, hair, [[.248,.414,.162,.167,.155],[.344,.268,.287,.136,.116],
-    [.353,.123,.332,.077,.055],[.282,.038,.419,.002,.002]]);
-  lock(g, black, [[-.228,.334,.18,.134,.182],[-.365,.212,.281,.091,.092],[-.362,.028,.347,.003,.003]]);
-}
-
-function thoughtful(g: T.Group) {
-  for (const s of sides) {
-    const eye = group(g, .194*s, -.104, .433);
-    eye.rotation.y = .4*s;
-    eye.userData.blink = true;
-    oval(eye, snow, 0, 0, 0, .122, .076, .039, .115*s);
-    oval(eye, 0x503039, -.012*s, -.012, .028, .065, .069, .02);
-    oval(eye, black, -.012*s, -.005, .039, .05, .058, .014);
-    oval(eye, 0xa6664d, -.011*s, -.059, .044, .031, .012, .009);
-    oval(eye, snow, -.028*s, .002, .054, .014, .012, .007);
-    lock(eye, ink, [[-.124*s,.028,0,.002,.001],[-.064*s,.058,.031,.015,.013],
-      [.024*s,.052,.038,.022,.019],[.097*s,.041,.018,.017,.014],[.148*s,.041,-.002,.002,.002]]);
-    lock(g, 0x43252c, [[.086*s,.068,.473,.004,.003],[.174*s,.085,.454,.018,.012],[.324*s,.073,.365,.003,.002]]);
-  }
-  oval(g, 0x693630, .324, -.162, .354, .011, .012, .009);
-  oval(g, 0xd56d67, 0, -.278, .488, .068, .034, .018);
-  oval(g, 0x60212e, 0, -.269, .499, .065, .017, .012);
-  oval(g, 0xffad97, .007, -.292, .502, .026, .008, .006);
-}
-
-function layeredHair(g: T.Group) {
-  oval(g, black, 0, .11, -.093, .546, .498, .474);
-  oval(g, 0x161824, 0, .225, -.01, .56, .423, .519);
-  // A softly domed bowl cut, broken into staggered layers at the nape.
-  for (let i = -4; i <= 4; i++) {
-    const a = i * .33;
-    const x = Math.sin(a), z = -Math.cos(a);
-    lock(g, i%2 ? 0x141522 : black, [[.298*x,.382,.31*z-.052,.157,.114],
-      [.448*x,.089,.418*z-.051,.16,.108],[.452*x,-.084,.435*z-.055,.109,.07],
-      [.369*x+.027,-.315+.043*Math.abs(i),.373*z-.066,.003,.002]]);
-  }
-  for (const s of sides) {
-    lock(g, 0x161623, [[.264*s,.466,.032,.184,.192],[.42*s,.285,.132,.155,.151],
-      [.464*s,.006,.169,.111,.113],[.419*s,-.214,.244,.003,.002]]);
-    lock(g, black, [[.294*s,.324,.236,.152,.147],[.419*s,.079,.267,.099,.105],
-      [.387*s,-.14,.32,.021,.024],[.36*s,-.18,.33,.002,.002]]);
-    lock(g, 0x282a39, [[.392*s,.368,.252,.002,.002],[.52*s,.208,.177,.034,.036],[.55*s,-.037,.136,.003,.002]]);
-  }
-  const lengths = [-.099, -.012, .044, -.028, -.043, .02, .041, -.032, -.114];
-  for (let i = -4; i <= 4; i++) {
-    const p = i / 4, side = Math.abs(p), end = lengths[i+4];
-    const color = [0x171720, 0x21212e, 0x13131d][(i+4)%3];
-    const z = .525 - .152*p*p;
-    lock(g, color, [[.148*p+.046,.517,.11,.068,.071],[.334*p+.055,.406-.066*side,z-.191,.125,.115],
-      [.398*p+.028,.196-.06*side,z-.036,.095,.075],[.412*p,.068-.054*side,z+.008,.057,.043],
-      [.407*p-.028,end,z+.011,.002,.002]]);
-    if (i%2 === 0) lock(g, 0x414251, [[.245*p+.06,.511-.035*side,z-.146,.003,.002],
-      [.344*p+.06,.373-.062*side,z-.031,.014,.013],[.39*p+.042,.261-.057*side,z+.017,.001,.001]]);
-  }
-  lock(g, 0x10111a, [[-.094,.351,.419,.072,.093],[-.101,.218,.519,.074,.06],[-.042,.081,.557,.027,.02],[.026,.032,.549,.002,.002]]);
-  lock(g, 0x191c2a, [[.271,.33,.392,.065,.081],[.256,.211,.47,.046,.061],[.17,.049,.529,.002,.003]]);
-  // Narrow blue-black glints across the parting stay visible at the table's high angle.
-  for (const s of sides) {
-    lock(g, 0x343545, [[.04,.647,.017,.002,.002],[.185*s,.603,.137,.011,.016],
-      [.307*s,.532,.209,.02,.016],[.374*s,.421,.262,.001,.001]]);
-    lock(g, 0x363947, [[.107*s,.615,-.155,.002,.003],[.194*s,.577,-.225,.012,.013],
-      [.249*s,.518,-.295,.001,.001]]);
-  }
-  const tuft = group(g, .074, .55, -.075);
-  tuft.userData.wiggle = true;
-  lock(tuft, hair, [[0,0,0,.069,.139],[-.116,.087,.035,.052,.081],[-.253,.094,.055,.003,.002]]);
-  lock(tuft, black, [[0,0,0,.076,.081],[.119,.054,-.012,.042,.05],[.236,.022,-.027,.002,.002]]);
-}
-
-export function makeStreetHead(avatar: StreetAvatar): T.Group {
-  const head = new T.Group();
-  head.name = avatar;
-  face(head, avatar === "kid");
-  if (avatar === "kid") {
-    wink(head);
-    wildHair(head);
-  } else {
-    thoughtful(head);
-    layeredHair(head);
-  }
+export function makeStreetHead(avatar:StreetAvatar) {
+  const head=new T.Group();
+  head.name=avatar;
+  face(head,avatar==="kid");
+  hair(head,avatar==="kid");
   return head;
 }
 
-function gi(coat: T.Group) {
-  const sash = 0x932e28, cord = 0xffcf63, blue = 0x284470;
-  oval(coat, blue, 0, 1.345, 0, .377, .139, .319);
-  oval(coat, peach, 0, 1.392, .08, .236, .162, .204);
-  for (const s of sides) {
-    stroke(coat, blue, .048, [.282*s,1.421,.087], [.216*s,1.289,.24], [.012*s,1.173,.342], [-.26*s,.899,.273]);
-    stroke(coat, cord, .03, [.106*s,1.154,.368], [.27*s,1.278,.274], [.341*s,1.387,.126],
-      [.344*s,1.41,-.067],[.264*s,1.31,-.279],[.082*s,1.14,-.391]);
-    stroke(coat, 0xf4ad40, .019, [.102*s,1.151,.37], [.198*s,1.086,.334], [.275*s,1.018,.282]);
-    oval(coat, cord, .058*s, 1.15, .389, .081, .048, .043, .37*s);
-    oval(coat, cord, .042*s, 1.082, .397, .026, .086, .023, s*.43);
+function cord(g:T.Group,c:number,r:number,...pts:Point[]) {
+  const path=new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(...p)));
+  part(g,c,new T.TubeGeometry(path,4*(pts.length-1),r,7));
+}
+
+function cuff(g:T.Group,c:number,y:number,r:number,h:number,base=r) {
+  part(g,c,new T.CylinderGeometry(r,base,h,18),0,y);
+}
+
+// Follow an elliptical garment on a bias so the overlap reads as wrapped fabric.
+function binding(g:T.Group,c:number,y:number,r:number,d:number,h:number,slope=0) {
+  const strip=surface(g,c,32,4,(u,v)=>{
+    const a=PI*2*u, bulge=.006*sin(PI*v);
+    return [(r+bulge)*sin(a),y+h*(v-.5)+slope*sin(a),(d+bulge)*cos(a)];
+  });
+  gradient(strip,c,0xffe2ae,y-h/2,y+h*5);
+}
+
+function gi(coat:T.Group) {
+  gradient(loft(coat,blue,[[0,.68,0,.33,.258],[0,.731,0,.364,.283],[0,.908,0,.308,.247],
+    [0,1.1,0,.332,.281],[0,1.242,0,.334,.253],[0,1.365,0,.222,.166]],28,true),indigo,blue,.68,1.21);
+  oval(coat,peach,0,1.339,.082,.219,.133,.203);
+  binding(coat,indigo,.733,.366,.286,.042);
+  for(const s of sides) {
+    loft(coat,indigo,[[.213*s,1.387,.106,.045],[.178*s,1.283,.216,.062,.038],
+      [.027*s,1.14,.268+(s>0?.029:0),.055,.024],[-.176*s,.944,.224,.059,.023]],12);
+
+    cord(coat,0x81a8d6,.009,[.183*s,1.33,.199],[.137*s,1.266,.259],
+      [.029*s,1.177,.285+(s===1?.034:0)],[-.127*s,.996,.279]);
+    cord(coat,saffron,.029,[.047*s,1.103,.335],[.208*s,1.203,.253],[.294*s,1.326,.092],
+      [.28*s,1.359,-.089],[.219*s,1.273,-.237],[0,1.127,-.366]);
+    oval(coat,saffron,s*.062,1.101,.339,.069,.042,.034,s*.286);
+    loft(coat,0xf8b852,[[.023*s,1.091,.353,.016],[.062*s,1.033,.336,.023],
+      [.098*s,.986,.321,.012]],8);
   }
-  oval(coat, 0xe59d34, 0, 1.14, .424, .044, .045, .034);
-  oval(coat, sash, 0, .864, 0, .423, .11, .364);
-  oval(coat, 0xda4233, -.194, .878, .316, .093, .077, .066);
-  for (const s of sides) oval(coat, 0xc4382a, -.2+.06*s, .765, .322, .051, .129, .03, s*.55);
-  const staff = group(coat, .125, 1.174, -.427);
-  staff.rotation.z = -.792;
-  staff.rotation.x = -.196;
-  part(staff, 0xcb4932, new T.CylinderGeometry(.062,.062,1.69,14));
-  for (const s of sides) {
-    part(staff, cord, new T.CylinderGeometry(.068,.068,.194,14), 0, .58*s);
-    part(staff, 0x812921, new T.CylinderGeometry(.065,.065,.027,14), 0, .685*s);
-    oval(staff, 0xf06a40, 0, .842*s, 0, .062, .018, .062);
-    part(staff, 0x75402d, new T.CylinderGeometry(.078,.078,.106,14), 0, .167*s);
+  oval(coat,0xd78b38,0,1.096,.367,.041,.044,.031);
+  gradient(loft(coat,red,[[0,.828,0,.342,.283],[0,.889,0,.35,.294],[0,.957,0,.335,.281]],32,true),
+    0x802539,0xed5342,.82,.942);
+  binding(coat,red,.885,.35,.295,.057,.036);
+  oval(coat,0xef5440,-.15,.893,.274,.088,.068,.066,.34);
+  for(const s of sides) {
+    const end=-.171+.122*s;
+    gradient(loft(coat,red,[[-.15,.887,.288,.031,.018],[-.147+.039*s,.802,.322,.048,.025],
+      [end,.653+s*.059,.349,.049,.015]],10),s===1?0xff5840:0xcd3531,0x8c2036,.678,.869);
+    const loop=joint(coat,-.15+.066*s,.918,.302);
+    loop.rotation.z=s*.38;
+    oval(loop,red,.047*s,0,0,.085,.043,.024);
+    oval(loop,0x832436,.068*s,0,.012,.047,.025,.014);
+  }
+
+  const staff=joint(coat,.051,1.081,-.393);
+  staff.rotation.set(-.29,0,-1.051);
+  cuff(staff,0xae2735,0,.056,2.022);
+  cord(staff,0xf76652,.009,[-.029,-.969,.047],[-.029,0,.047],[-.029,.969,.047]);
+  for(const s of sides) {
+    cuff(staff,saffron,.898*s,.061,.128);
+    cuff(staff,0xd78941,.854*s,.063,.015);
+    cuff(staff,0xffeba4,.942*s,.063,.015);
+    cuff(staff,0xa66a40,.963*s,.062,.017);
+    cuff(staff,0x7e3430,.815*s,.06,.021);
+    oval(staff,0xef6a4a,0,1.011*s,0,.056,.014,.056);
+    cuff(staff,indigo,.14*s,.074,.147);
+    cuff(staff,0xb57949,.21*s,.077,.024);
+    cuff(staff,0xac6a41,.077*s,.077,.022);
+    cuff(staff,0x446094,.146*s,.077,.017);
   }
 }
 
-function hoodie(coat: T.Group) {
-  const cool = 0xd2d7e0;
-  oval(coat, cool, 0, 1.304, -.144, .459, .166, .326);
-  oval(coat, 0xf7f7f4, 0, 1.371, -.09, .414, .129, .332);
-  oval(coat, 0xe7e9ea, 0, .775, 0, .398, .11, .309);
-  oval(coat, 0xe8e8eb, 0, .94, .264, .272, .126, .078);
-  for (const s of sides) {
-    stroke(coat, 0xc5c8d2, .009, [.131*s,1.037,.325], [.159*s,.953,.323], [.238*s,.914,.287]);
-    stroke(coat, 0xfcfcf3, .043, [.355*s,1.377,-.205], [.372*s,1.34,.102], [.282*s,1.293,.238], [.113*s,1.255,.298]);
-    oval(coat, 0x9c9ba3, .102*s, 1.256, .333, .032, .034, .017);
-    stroke(coat, 0xfffdf4, .015, [.104*s,1.256,.348],[.111*s,1.145,.371],[.082*s,1.013+s*.036,.359]);
-    oval(coat, 0x898999, .082*s, 1.013+s*.036, .359, .019,.034,.02);
+function nightSky(g:T.Group,base:number) {
+  oval(g,0xffdb8a,-.018,-.003,0,.05,.05,.004);
+  oval(g,base,.004,.01,.003,.043,.043,.004);
+  for(const [x,y,r] of [[.026,.019,.022],[.049,-.019,.012],[-.058,.047,.009]]) {
+    // Four concave arcs converge in the centre of each embroidered star.
+    surface(g,0xffefc1,16,1,(u,v)=>{
+      const a=u*PI*2;
+      return [x+r*v*sin(a)**3,y+r*1.24*v*cos(a)**3,.009];
+    });
   }
-  const phone = group(coat, 0, 1.361, .601);
-  phone.rotation.x = .36;
-  part(phone, 0x737989, new RoundedBoxGeometry(.292,.466,.05,2,.024));
-  part(phone, 0x191924, new RoundedBoxGeometry(.282,.46,.052,2,.022));
-  part(phone, 0x9fe6ff, new RoundedBoxGeometry(.267,.424,.008,2,.004), 0, 0, -.027);
-  part(phone, 0x393946, new RoundedBoxGeometry(.136,.145,.023,2,.011), -.06, .14, .03);
-  for (const [x, y] of [[-.088,.174],[-.088,.109],[-.032,.142]]) {
-    oval(phone, 0x888797, x, y, .043, .029,.029,.011);
-    oval(phone, black, x, y, .051, .024,.024,.011);
-    oval(phone, 0x739abb, x-.005, y+.007, .06, .009,.008,.004);
-  }
-  oval(phone, 0xffe8aa, -.032,.187,.045,.012,.012,.006);
 }
 
-export function dressStreet(coat: T.Group, avatar: StreetAvatar): void {
-  if (avatar === "kid") gi(coat);
+function hoodie(coat:T.Group) {
+  const cool=0xcad5e9;
+  gradient(loft(coat,cloud,[[0,.687,0,.328,.267],[0,.756,0,.343,.279],[0,.821,0,.364,.293],
+    [0,1.048,0,.333,.269],[0,1.266,0,.359,.247],[0,1.394,0,.226,.172]],30,true),cool,cloud,.66,1.221);
+  // The fallen hood flares at the shoulders and tapers below the stitched patch.
+  const hood=loft(coat,cloud,[[0,.981,-.307,.019,.013],[0,1.043,-.297,.169,.104],
+    [0,1.167,-.243,.322,.229],[0,1.296,-.169,.39,.296],[0,1.372,-.147,.366,.265]],24,true);
+  gradient(hood,0xb2c1e0,cloud,.987,1.277);
+  oval(coat,cloud,0,1.339,-.162,.398,.089,.318);
+  const patch=joint(coat,0,1.151,-.469);
+  patch.rotation.set(-.32,PI,0);
+  oval(patch,0x93a5c7,0,0,-.017,.111,.101,.035);
+  oval(patch,0x444775,0,0,.008,.098,.09,.019);
+  nightSky(joint(patch,.002,0,.026),0x444775);
+  binding(coat,0xadbdd8,.741,.348,.283,.023);
+  gradient(loft(coat,cloud,[[0,.782,.224,.232,.072],[0,.835,.217,.275,.102],
+    [0,.91,.211,.222,.108],[0,.996,.203,.144,.086]],18,true),cool,cloud,.782,.975);
+  part(coat,0x566a95,new T.BoxGeometry(.082,.049,.023),.146,.833,.301);
+  part(coat,0xffde8f,new T.BoxGeometry(.031,.017,.024),.146,.833,.302);
+  for(const s of sides) {
+    cord(coat,0xb0b7c8,.009,[.116*s,.991,.267],[.177*s,.918,.278],[.256*s,.867,.252]);
+    cord(coat,cloud,.046,[.351*s,1.351,-.173],[.338*s,1.325,.065],[.232*s,1.288,.196],[.104*s,1.23,.258]);
+    oval(coat,0x8590a9,.102*s,1.231,.293,.031,.031,.012);
+    cord(coat,cloud,.013,[.102*s,1.231,.309],[.121*s,1.111,.327],[.093*s,.986+.027*s,.319]);
+    oval(coat,0x7783a3,.093*s,.986+.027*s,.317,.018,.032,.019);
+  }
+}
+
+function handset() {
+  const phone=new T.Group();
+  phone.position.set(0,1.235,.565);
+  phone.rotation.x=.372;
+  // Two-tone case, moon sticker and the cool blue screen visible in profile.
+  part(phone,0x2a2c48,new RoundedBoxGeometry(.259,.414,.051,1,.022));
+  part(phone,0x7378a0,new RoundedBoxGeometry(.25,.408,.04,1,.018),0,0,.011);
+  part(phone,0x84e3fd,new RoundedBoxGeometry(.229,.376,.008,1,.004),0,0,-.026);
+  part(phone,0x363452,new RoundedBoxGeometry(.108,.121,.022,1,.011),-.052,.127,.036);
+  for(const [x,y] of [[-.074,.153],[-.074,.101],[-.03,.127]]) {
+    oval(phone,0x949cc0,x,y,.047,.025,.025,.009);
+    oval(phone,0x161a32,x,y,.054,.019,.019,.008);
+    oval(phone,0x87c6fa,x-.004,y+.006,.061,.008,.007,.003);
+  }
+  oval(phone,0xfff4c4,-.03,.168,.049,.01,.01,.005);
+  nightSky(joint(phone,.007,-.033,.033),0x7378a0);
+  return phone;
+}
+
+function limbs(sleeve:T.Group,hand:T.Group,thigh:T.Group,boot:T.Group,kid:boolean) {
+  const skin=kid?peach:ivory, cloth=kid?blue:cloud, edge=kid?indigo:0xd2daec;
+  const pants=kid?0x395880:0x3a3a58;
+  gradient(loft(sleeve,cloth,[[0,-.33,0,.067,.071],[0,-.236,0,.138,.142],
+    [0,-.184,0,.159,.162],[0,-.139,0,.15,.154],[0,-.055,0,.157,.159],
+    [0,.061,0,.119,.119],[0,.112,0,.037,.038]],16,true),kid?0x2e4772:0xc4d2ed,cloth,-.317,-.089);
+  if(kid) {
+    cuff(sleeve,indigo,-.224,.154,.072);
+    cuff(sleeve,0x91b7e3,-.192,.163,.016);
+    oval(hand,skin,0,-.069,0,.092,.171,.095);
+    cuff(hand,red,-.166,.109,.141,.103);
+    cuff(hand,0x992a32,-.13,.11,.019);
+    binding(hand,0xe04b35,-.181,.109,.109,.042,.031);
+  } else {
+    gradient(loft(hand,cloud,[[0,-.192,0,.106],[0,-.138,0,.151],[0,-.094,0,.142],
+      [0,-.046,0,.152],[0,.078,0,.106],[0,.106,0,.067]],16,true),0xc4d2ed,cloud,-.192,-.093);
+    cuff(hand,edge,-.195,.131,.099,.112);
+    cuff(hand,0xa6b5d3,-.212,.121,.014);
+  }
+  oval(hand,skin,0,-.294,.006,.108,.119,.113);
+  oval(hand,skin,.079,-.275,.062,.047,.063,.048,-.39);
+  oval(thigh,pants,0,-.137,0,.17,.262,.166);
+  gradient(loft(boot,pants,[[0,-.171,0,.099],[0,-.149,0,.138],[0,-.104,0,.127],
+    [0,-.036,0,.149],[0,.062,0,.118],[0,.11,0,.032]],16,true),kid?0x2a4160:0x282b47,pants,-.131,.006);
+  cuff(boot,kid?indigo:edge,-.198,.116,.145,.103);
+  cuff(boot,kid?red:0x7489b6,-.154,.119,.036);
+  oval(boot,kid?0x452a38:cloud,0,-.34,.049,.143,.119,.209);
+  oval(boot,kid?0x241c30:0x8494ae,0,-.427,.072,.153,.053,.231);
+  oval(boot,kid?0xc8593b:0xc0cff0,0,-.402,.071,.154,.036,.232);
+  for(const s of sides) cord(boot,kid?red:0x7082b0,.011,
+    [s*.129,-.342,-.033],[s*.141,-.325,.061],[s*.126,-.353,.147]);
+  for(const s of sides) {
+    const z=.165-.033*s;
+    const y=(x:number)=>-.34+.118*sqrt(1-(x/.143)**2-((z-.049)/.209)**2);
+    cord(boot,kid?saffron:0x9cacc9,.012,[-.079,y(.079),z],[0,y(0),z],[.079,y(.079),z]);
+  }
+}
+
+export function streetBody(avatar:StreetAvatar) {
+  const coat=new T.Group(), sleeve=new T.Group(), hand=new T.Group();
+  const thigh=new T.Group(), boot=new T.Group();
+  if(avatar==="kid") gi(coat);
   else hoodie(coat);
+  limbs(sleeve,hand,thigh,boot,avatar==="kid");
+  return avatar==="kid" ? {coat,sleeve,hand,thigh,boot} : {coat,sleeve,hand,thigh,boot,phone:handset()};
 }

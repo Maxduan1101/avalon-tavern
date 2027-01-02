@@ -102,7 +102,7 @@ export class RoomApplicationService {
 
   nightAct(code: string, playerId: string, token: string, action: "peek" | "bow" | "rise" | "lower", transaction: CommandTransaction): void {
     this.rooms.nightAct(code, playerId, token, action);
-    transaction.markRoomChanged(code);
+    this.markAndSimulate(code, transaction);
   }
 
   /** Drinks and ambience never touch saved state, so nothing is marked for persistence. */

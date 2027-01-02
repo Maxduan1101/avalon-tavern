@@ -74,7 +74,7 @@ describe("packet units", () => {
 
 describe("standing somewhere free", () => {
   it("leaves a free spot alone", () => {
-    for (const place of [{ x: 0, z: 5 }, { x: 5, z: 4 }, { x: -5, z: -4 }, { x: 0, z: -4.6 }]) {
+    for (const place of [{ x: 0, z: 5 }, { x: 5, z: 4 }, { x: -5, z: -4 }, { x: 0, z: -(ROUND_TABLE + .55) }]) {
       expect(settle(place.x, place.z)).toEqual(place);
     }
   });
@@ -133,7 +133,7 @@ describe("standing somewhere free", () => {
   it("never lets anyone walk into a wall or a piece of furniture", () => {
     // The way a walking loop uses it: small steps in every direction, from all over the room.
     let deepest = -Infinity;
-    for (const start of [[0, 5], [0, -4.6], [-4.5, 3], [4.5, 3], [6, -6], [-6, -5.5], [6, 5], [-5, 5]]) {
+    for (const start of [[0, 5], [0, -(ROUND_TABLE + .55)], [-4.5, 3], [4.5, 3], [6, -6], [-6, -5.5], [6, 5], [-5, 5]]) {
       for (let degrees = 0; degrees < 360; degrees += 5) {
         const dx = .06 * Math.cos(degrees * Math.PI / 180), dz = .06 * Math.sin(degrees * Math.PI / 180);
         let spot = settle(start[0], start[1]);
@@ -225,11 +225,11 @@ describe("walking to a tapped spot", () => {
   });
 
   it("goes around the table the short way", () => {
-    const across = findPath({ x: 0, z: 4.6 }, { x: 0, z: -4.6 });
+    const across = findPath({ x: 0, z: ROUND_TABLE + .55 }, { x: 0, z: -(ROUND_TABLE + .55) });
     expect(across.length).toBeGreaterThan(1);
-    expect(length({ x: 0, z: 4.6 }, across)).toBeLessThan(Math.PI * 4.6);
-    expect(findPath({ x: 4.5, z: 1 }, SPOTS.mix).every(corner => corner.x > 0)).toBe(true);
-    expect(findPath({ x: -4.5, z: 1 }, { x: -2.5, z: -4.9 }).every(corner => corner.x < 0)).toBe(true);
+    expect(length({ x: 0, z: ROUND_TABLE + .55 }, across)).toBeLessThan(Math.PI * (ROUND_TABLE + .55));
+    expect(findPath({ x: ROUND_TABLE, z: 1 }, SPOTS.mix).every(corner => corner.x > 0)).toBe(true);
+    expect(findPath({ x: -ROUND_TABLE, z: 1 }, { x: -2.5, z: -4.9 }).every(corner => corner.x < 0)).toBe(true);
   });
 
   it("stops at the edge of furniture that was tapped", () => {

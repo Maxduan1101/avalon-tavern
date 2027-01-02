@@ -113,8 +113,7 @@ it.each(["vote", "reveal", "proposalResult", "missionResult"] as const)("renders
   state.recovery = { deadline: Date.now() + 60000, connected: 1, expected: 5 };
   state.timer = { kind: "recovery", label: "等待玩家恢复连接", deadline: state.recovery.deadline, durationMs: 60000 };
   handlers.get("room:state")!(state);
-  expect(app.innerHTML).toContain("对局恢复中");
-  expect(app.innerHTML).toContain("1 / 5 位玩家已恢复连接");
+  expect(app.innerHTML).toContain("已重连 1 / 5");
   expect(app.innerHTML).not.toContain('data-action="vote-yes"');
   expect(app.innerHTML).not.toContain('data-action="vote-no"');
   expect(app.innerHTML).toContain('aria-label="圆桌座位"');
@@ -155,6 +154,36 @@ describe("Tavern room entrance", () => {
     expect(socket.emit.mock.calls.some(([event]) => event.startsWith("room:"))).toBe(false);
   });
 
+  it("defaults the foyer and fixed table to the penguin and preserves deliberate choices", async () => {
+    const { saveAvatar, tavernEntry, tavernFoyer } = await import("./tavernEntry");
+    const selected = () => [
+      tavernFoyer({ name: "", roomCode: "" }, true, false, false),
+      tavernEntry("", true), tavernEntry("", false),
+    ].map(html => html.match(/data-avatar="([^"]+)"[^>]*aria-pressed="true"/)?.[1]);
+    expect(selected()).toEqual(["penguin", "penguin", "penguin"]);
+    saveAvatar("snowcat");
+    expect(selected()).toEqual(["snowcat", "snowcat", "snowcat"]);
+    saveAvatar("rose");
+    expect(selected()).toEqual(["rose", "rose", "rose"]);
+    saveAvatar("blush");
+    expect(selected()).toEqual(["blush", "blush", "blush"]);
+    saveAvatar("moss");
+    expect(selected()).toEqual(["moss", "moss", "moss"]);
+  });
+
+  it("shows the nine costumes in atlas order and restores a retired selection as the penguin", async () => {
+    const key = "avalon-tavern-avatar";
+    storage.set(key, "twin");
+    const { tavernFoyer } = await import("./tavernEntry");
+    const html = tavernFoyer({ name: "", roomCode: "" }, true, false, false);
+    expect([...html.matchAll(/data-avatar="([^"]+)"/g)].map(m => m[1])).toEqual(["moss", "kid", "phone", "bun", "ice", "penguin", "snowcat", "rose", "blush"]);
+    expect(html).toMatch(/data-avatar="penguin"[^>]*aria-label="雪团企鹅"[^>]*aria-pressed="true"/);
+    expect(html).toMatch(/data-avatar="snowcat"[^>]*aria-label="奶盖白猫"[^>]*aria-pressed="false"/);
+    expect(html).toMatch(/data-avatar="rose"[^>]*aria-label="蔷薇"[^>]*aria-pressed="false"/);
+    expect(html).toMatch(/data-avatar="blush"[^>]*aria-label="浅绯"[^>]*aria-pressed="false"/);
+    expect(storage.get(key)).toBe("penguin");
+  });
+
   it("prefills an invitation without connecting to a previous room", async () => {
     storage.set(roomKey, JSON.stringify(session));
     window.location.search = "?room=babe4567";
@@ -172,6 +201,28 @@ describe("Tavern room entrance", () => {
     expect(socket.emit.mock.calls.find(([event]) => event === "room:rejoin")?.[1]).toMatchObject({ roomCode: session.roomCode });
     handlers.get("room:state")!({ ...roomState(), roomCode: session.roomCode, tableRules: profile(5) });
     expect(app.innerHTML).toContain('data-room-code="CAFE1234"');
+  });
+
+  it("offers the NPC controls only to the lobby host and sends the available seat count", async () => {
+    let fill: (() => void) | undefined;
+    const button = { dataset: { addNpc: "3" }, addEventListener: (_: string, callback: () => void) => { fill = callback; } };
+    app.querySelectorAll.mockImplementation((...args: unknown[]) => args[0] === "[data-add-npc]" ? [button] as never[] : []);
+    storage.set(roomKey, JSON.stringify(session));
+    await import("./main");
+    const state = { ...roomState(), roomCode: session.roomCode, tableRules: profile(5) };
+    state.players = state.players.slice(0, 2);
+    handlers.get("room:state")!(state);
+    expect(app.innerHTML).not.toContain("data-add-npc");
+    handlers.get("room:state")!({ ...state, hostId: session.playerId, players: state.players.map(p => ({
+      ...p, isHost: p.id === session.playerId, isAI: p.id !== session.playerId,
+    })) });
+    expect(app.innerHTML).toContain('data-add-npc="1"');
+    expect(app.innerHTML).toContain('data-add-npc="3"');
+    expect(app.innerHTML).toContain('data-kick="p-host"');
+    fill!();
+    expect(socket.emit.mock.calls.find(([name]) => name === "room:addAI")?.[1]).toMatchObject({
+      roomCode: session.roomCode, playerId: session.playerId, count: 3,
+    });
   });
 });
 
@@ -317,7 +368,6 @@ function privatePlayer(overrides: Partial<PrivatePlayerState> = {}): PrivatePlay
 function nightState(step: PublicNight["step"], overrides: Partial<PublicNight> = {}): PublicRoomState {
   const state: PublicRoomState = { ...roomState(), phase: "reveal", tableRules: profile(5), house: [] };
   state.night = { step, done: [], paused: false, raised: 0, looking: false, restless: 0, ...overrides };
-  state.timer = { kind: "reveal", label: "入夜", deadline: Date.now() + 45_000, durationMs: 45_000 };
   return state;
 }
 
@@ -342,11 +392,11 @@ function stubElements(actions: string[], extra: Record<string, object> = {}) {
 }
 
 describe("Table theme phase controls", () => {
-  it.each([[3, 0, "藏锋者已胜 · 接下来由刺客出刀"], [0, 3, "下一阶段 · 藏锋者密议"]] as const)("announces the correct terminal destination for fail=%i success=%i", async (fail, success, destination) => {
+  it.each([[3, 0, "藏锋者已胜 · 胜后刺杀"], [0, 3, "藏锋者密议"]] as const)("announces the correct terminal destination for fail=%i success=%i", async (fail, success, destination) => {
     await import("./main");
     handlers.get("room:state")!({ ...roomState(), phase: "missionResult", score: { fail, success } });
     expect(app.innerHTML).toContain(destination);
-    expect(app.innerHTML).not.toContain('下一阶段 · 轮流发言');
+    expect(app.innerHTML).not.toContain('轮流发言');
   });
 
   it.each(["missionFailure", "vetoLoss"] as const)("shows the locked victory and final target for %s", async kind => {
@@ -357,10 +407,10 @@ describe("Table theme phase controls", () => {
     state.players[0].name = "反方<梅林>";
     handlers.get("room:state")!({ ...state, phase: kind === "vetoLoss" ? "proposalResult" : "missionResult" });
     handlers.get("player:privateState")!(privatePlayer({ role: "assassin", side: "evil", canAssassinate: true }));
-    expect(app.innerHTML).toContain("藏锋者已胜 · 接下来由刺客出刀");
+    expect(app.innerHTML).toContain("藏锋者已胜 · 胜后刺杀");
     expect(app.innerHTML).not.toContain('data-action="strike-now"');
     handlers.get("room:state")!({ ...state, phase: "assassin" });
-    expect(app.innerHTML).toContain("这一刀不影响胜负");
+    expect(app.innerHTML).toContain("藏锋者已胜 · 命中再赢一场");
     expect(app.innerHTML).toContain('data-action="assassinate"');
     expect(app.innerHTML).not.toContain("2 分钟");
     const hit = kind === "vetoLoss";
@@ -402,7 +452,7 @@ describe("Table theme phase controls", () => {
     handlers.get("player:privateState")!(privatePlayer({ role: "assassin", side: "evil", canAssassinate: true }));
     clicks.get(identity.playerId)!();
     clicks.get("p-host")!();
-    expect(app.innerHTML).toContain('尚未选择目标');
+    expect(app.innerHTML).toContain('瞄准『梅林』');
     clicks.get("p3")!();
     expect(app.innerHTML).toContain('已选 P3');
     expect(socket.emit).not.toHaveBeenCalled();
@@ -537,8 +587,8 @@ describe("Table theme phase controls", () => {
     expect(approvals.indexOf('>Host</span>')).toBeLessThan(approvals.indexOf('>Player</span>'));
     expect(rejections).toContain('class="vote-voter-name">梅林&lt;script&gt;</span>');
     expect(outcome).toContain('队长 Host · 自动赞成');
-    expect(app.innerHTML).toContain('下一阶段 · 下一位队长组队');
-    expect(app.innerHTML).not.toContain('下一阶段 · 轮流发言');
+    expect(app.innerHTML).toContain('下一位队长组队');
+    expect(app.innerHTML).not.toContain('轮流发言');
     expect(outcome).not.toContain('『梅林』&lt;script&gt;');
     expect(outcome).not.toContain('portrait-guest');
     expect(app.innerHTML).toContain('data-vote-record="0"');
@@ -563,7 +613,7 @@ describe("Table theme phase controls", () => {
     handlers.get("room:state")!({ ...roomState(), phase: "vote", leaderId: identity.playerId, voteSubmitted: [identity.playerId], proposal: [identity.playerId, "p3"] });
     handlers.get("player:privateState")!(privatePlayer());
     expect(app.innerHTML).toContain('1 / 5 已投票');
-    expect(app.innerHTML).toContain('已自动投赞成票');
+    expect(app.innerHTML).toContain('自动赞成 · 1 / 5 已投票');
     expect(app.innerHTML).not.toContain('data-action="vote-yes"');
     expect(app.innerHTML).not.toContain('data-action="vote-no"');
   });
@@ -803,7 +853,8 @@ describe("Table theme phase controls", () => {
     expect(app.innerHTML).toContain('proposal-outcome');
     expect(app.innerHTML).toContain('<h2>发车失败</h2>');
     expect(app.innerHTML).toContain('public-portrait');
-    expect(app.innerHTML).toContain('5 秒');
+    expect(app.innerHTML).toContain('class="game-timer-time">0:05');
+    expect(app.innerHTML).not.toContain('data-phase-countdown');
     expect(app.innerHTML).not.toContain('data-action="vote-yes"');
     expect(app.innerHTML).not.toContain('data-action="end-speech"');
     const html = app.innerHTML;
@@ -893,7 +944,7 @@ describe("Table theme phase controls", () => {
     await import("./main");
     handlers.get("room:state")!({ ...roomState(), phase: "team", leaderId: identity.playerId, rejectCount: 4 });
     handlers.get("player:privateState")!(privatePlayer({ canPropose: true }));
-    expect(app.innerHTML).toContain("本次队伍提交后强制发车");
+    expect(app.innerHTML).toContain("强制发车 · 免表决");
     expect(app.innerHTML).toContain("确认发车");
     handlers.get("room:state")!({ ...roomState(), phase: "mission", proposal: [identity.playerId], history: [
       { type: "vote", quest: 1, team: [identity.playerId], result: "success", forced: true, approvals: 0, rejections: 0 },
@@ -921,7 +972,7 @@ describe("Table theme phase controls", () => {
     await import("./main");
     handlers.get("room:state")!({ ...roomState(), phase: "vote", leaderId: identity.playerId });
     handlers.get("player:privateState")!(privatePlayer());
-    expect(app.innerHTML).toContain("等待表决");
+    expect(app.innerHTML).toContain("自动赞成");
     expect(app.innerHTML).not.toContain('data-action="vote-yes"');
     expect(app.innerHTML).not.toContain('data-action="vote-no"');
   });
@@ -1012,7 +1063,7 @@ describe("Table theme phase controls", () => {
     await import("./main");
     handlers.get("room:state")!({ ...roomState(), phase: "assassin" });
     handlers.get("player:privateState")!(privatePlayer({ role: "assassin", roleName: "刺客", side: "evil", canAssassinate: true }));
-    expect(app.innerHTML).toContain('选择你认为是『梅林』的玩家');
+    expect(app.innerHTML).toContain('瞄准『梅林』');
     chooseTarget!();
     expect(app.innerHTML).toContain("已选 Host");
     expect(socket.emit).not.toHaveBeenCalled();
@@ -1043,7 +1094,7 @@ describe("Solo player count selection", () => {
     clicks.get("[data-action='solo-start']")!();
     const creation = socket.emit.mock.calls.find(([event]) => event === "room:create")!;
     expect(socket.emit.mock.calls.filter(([event]) => event === "room:create")).toHaveLength(1);
-    expect(creation[1]).toMatchObject({ name: "测试玩家", targetPlayerCount: count, requestId: expect.stringMatching(/^r_[a-f0-9]{32}$/), issuedAt: expect.any(Number) });
+    expect(creation[1]).toMatchObject({ name: "测试玩家", avatar: "penguin", targetPlayerCount: count, requestId: expect.stringMatching(/^r_[a-f0-9]{32}$/), issuedAt: expect.any(Number) });
     const auth = { roomCode: "SOLO1", playerId: "solo-host", sessionToken: "solo-session" };
     creation[2]({ ok: true, ...auth });
     vi.advanceTimersByTime(520);
@@ -1092,32 +1143,72 @@ describe("Gallery faction grouping", () => {
 });
 
 describe("Night ritual, revolver and next-round ready", () => {
+  function flatTable(actions: string[]) {
+    return stubElements(actions, {
+      ".inn-world": {},
+      ".inn-stage": { querySelector: () => null, querySelectorAll: () => [], setAttribute: vi.fn(), removeAttribute: vi.fn() },
+    });
+  }
+
+  it("waits for the private role before offering the card or its finish button", async () => {
+    flatTable([]);
+    await import("./main");
+    handlers.get("room:state")!(nightState("peek"));
+    expect(app.innerHTML).not.toMatch(/data-action="(peek|finish-peek)"|dm-face/);
+    handlers.get("player:privateState")!(privatePlayer({ playerId: "p-host" }));
+    expect(app.innerHTML).not.toMatch(/data-action="(peek|finish-peek)"|dm-face/);
+    handlers.get("player:privateState")!(privatePlayer({
+      role: null, roleName: null, side: null, servantVariant: null, roleText: "", knowledge: "",
+    }));
+    expect(app.innerHTML).not.toMatch(/data-action="(peek|finish-peek)"|dm-face/);
+    expect(socket.emit.mock.calls.some(([name]) => name === "night:act")).toBe(false);
+    handlers.get("player:privateState")!(privatePlayer());
+    expect(app.innerHTML).toContain('data-action="peek">看牌</button>');
+    expect(app.innerHTML).not.toContain("finish-peek");
+  });
+
   it("keeps the opening night on the table with the card face-down and no reveal modal", async () => {
+    flatTable([]);
     await import("./main");
     handlers.get("room:state")!(nightState("peek"));
     handlers.get("player:privateState")!(privatePlayer());
     expect(document.body.appendChild).not.toHaveBeenCalled();
-    expect(app.innerHTML).toContain('class="inn-prompt"');
-    expect(app.innerHTML).toContain("入夜 · 看牌");
+    expect(app.innerHTML).not.toContain('class="inn-prompt"');
+    expect(app.innerHTML).toContain('data-action="peek">看牌</button>');
+    expect(app.innerHTML).not.toMatch(/night-note|night-count|data-phase-countdown|牌还扣着|翻开身份牌/);
+    expect(app.innerHTML).not.toContain("game-timer-time");
     expect(app.innerHTML).toContain('class="role-card-display face-down"');
     expect(app.innerHTML).not.toContain('data-action="show-own-role"');
     expect(app.innerHTML).not.toContain("私密信息测试");
+    const concealed = app.innerHTML;
+    handlers.get("player:privateState")!(privatePlayer({
+      role: "assassin", roleName: "刺客", side: "evil", servantVariant: null, roleText: "private role text",
+    }));
+    expect(app.innerHTML).toBe(concealed);
   });
 
-  it("sends night:act with the phase when the card is turned over, then keeps it face-up", async () => {
-    const click = stubElements(["peek"]);
+  it("keeps reading local across updates and only submits once the reader finishes", async () => {
+    const click = flatTable(["peek", "finish-peek"]);
     await import("./main");
     const state = nightState("peek");
-    handlers.get("room:state")!(state);
-    handlers.get("player:privateState")!(privatePlayer());
-    expect(app.innerHTML).not.toMatch(/data-action="peek" disabled/);
+    handlers.get("room:frame")!({ room: state, personal: privatePlayer() });
+    expect(app.innerHTML).toContain('data-action="peek">看牌</button>');
     click("peek");
-    const [, payload, ack] = socket.emit.mock.calls.find(([name]) => name === "night:act")!;
+    expect(app.innerHTML).toContain('data-action="finish-peek">看完了</button>');
+    vi.advanceTimersByTime(60_000);
+    handlers.get("room:frame")!({ room: nightState("peek", { done: ["p-host"] }), personal: privatePlayer() });
+    expect(app.innerHTML).toContain('data-action="finish-peek">看完了</button>');
+    expect(socket.emit.mock.calls.some(([name]) => name === "night:act")).toBe(false);
+    click("finish-peek");
+    const calls = socket.emit.mock.calls.filter(([name]) => name === "night:act");
+    expect(calls).toHaveLength(1);
+    const [, payload, ack] = calls[0];
     expect(payload).toMatchObject({ action: "peek", roomCode: identity.roomCode, playerId: identity.playerId, phaseId: state.phaseId });
     ack({ ok: true });
     expect(app.innerHTML).toContain('data-action="show-own-role"');
-    expect(app.innerHTML).toContain("你已经看过牌了");
-    expect(app.innerHTML).toMatch(/data-action="peek" disabled/);
+    expect(app.innerHTML).not.toContain('class="night-ritual"');
+    expect(app.innerHTML).not.toMatch(/data-action="(peek|finish-peek)"/);
+    expect(app.innerHTML).not.toContain("你是『亚瑟忠臣』");
     expect(document.body.appendChild).not.toHaveBeenCalled();
   });
 
@@ -1125,36 +1216,105 @@ describe("Night ritual, revolver and next-round ready", () => {
     const click = stubElements(["rise", "lower"]);
     await import("./main");
     const state = nightState("evil");
-    const evil = { role: "morgana", roleName: "莫甘娜", side: "evil" } as const;
+    const evil = { role: "assassin", roleName: "刺客", side: "evil" } as const;
     handlers.get("room:state")!(state);
-    handlers.get("player:privateState")!(privatePlayer({ ...evil, night: { called: true, raised: false, lit: [], flame: "red" } }));
-    expect(app.innerHTML).toContain("渡鸦点到了你");
+    handlers.get("player:privateState")!(privatePlayer({ ...evil, night: { called: true, raised: false, lit: [], flame: null } }));
+    expect(app.innerHTML).toContain('data-action="rise">抬头睁眼</button>');
     click("rise");
     const [, risePayload, riseAck] = socket.emit.mock.calls.find(([name]) => name === "night:act")!;
     expect(risePayload).toMatchObject({ action: "rise", phaseId: state.phaseId });
     riseAck({ ok: true });
-    handlers.get("room:state")!({ ...state, night: { ...state.night!, looking: true, raised: 1 } });
-    handlers.get("player:privateState")!(privatePlayer({ ...evil, night: { called: true, raised: true, lit: ["p-host", "p3"], flame: "red" } }));
-    expect(app.innerHTML).toContain("抬头看：Host、P3 面前亮着红烛。");
+    expect(app.innerHTML).toContain("等同伴睁眼");
+    expect(app.innerHTML).not.toMatch(/data-action="(rise|lower)"|flame-name|私密信息测试/);
+    handlers.get("room:frame")!({
+      room: nightState("evil", { looking: true, raised: 2 }),
+      personal: privatePlayer({ ...evil, night: { called: true, raised: true, lit: ["p-host"], flame: "red" } }),
+    });
+    vi.advanceTimersByTime(60_000);
+    expect(socket.emit.mock.calls.filter(([name]) => name === "night:act")).toHaveLength(1);
+    expect(app.innerHTML).toContain('data-action="lower">看完，闭眼</button>');
+    expect(app.innerHTML).toContain('class="flame-name">Host</span>');
+    expect(app.innerHTML).not.toContain('class="flame-name">P3</span>');
     expect(app.innerHTML).toContain('class="flame-list"');
-    expect(app.innerHTML).toContain("红烛 · 藏锋者");
+    expect(app.innerHTML).toContain("红烛 · 坏人");
     click("lower");
-    expect(socket.emit.mock.calls.filter(([name]) => name === "night:act").at(-1)![1]).toMatchObject({ action: "lower" });
+    const [, lowerPayload, lowerAck] = socket.emit.mock.calls.filter(([name]) => name === "night:act").at(-1)!;
+    expect(lowerPayload).toMatchObject({ action: "lower" });
+    lowerAck({ ok: true });
+    handlers.get("room:frame")!({
+      room: nightState("evil", { looking: true, raised: 1 }),
+      personal: privatePlayer({ ...evil, night: { called: true, raised: false, lit: [], flame: null } }),
+    });
+    expect(app.innerHTML).not.toMatch(/data-action="(rise|lower)"|flame-name|私密信息测试/);
+    // The assassin gets a second, independent call in the same reveal phase.
+    handlers.get("room:frame")!({
+      room: nightState("gun"),
+      personal: privatePlayer({ ...evil, night: { called: true, raised: false, lit: [], flame: null } }),
+    });
+    expect(app.innerHTML).toContain('data-action="rise">抬头睁眼</button>');
+    expect(app.innerHTML).not.toContain("等同伴睁眼");
   });
 
-  it("tells a player who was not called to keep their head down", async () => {
+  it("restores a pending rise on refresh without a second button or early clues", async () => {
     await import("./main");
-    handlers.get("room:state")!(nightState("evil"));
+    handlers.get("room:frame")!({
+      room: nightState("evil", { raised: 1 }),
+      personal: privatePlayer({
+        role: "assassin", roleName: "刺客", side: "evil",
+        night: { called: true, waiting: true, raised: false, lit: [], flame: null },
+      }),
+    });
+    expect(app.innerHTML).toContain("等同伴睁眼");
+    expect(app.innerHTML).not.toMatch(/data-action="(rise|lower)"|flame-name|私密信息测试/);
+    expect(socket.emit.mock.calls.some(([name]) => name === "night:act")).toBe(false);
+  });
+
+  it("leaves the table clear for someone who has not been called", async () => {
+    await import("./main");
+    handlers.get("room:state")!(nightState("evil", { looking: true, raised: 2 }));
     handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林", night: { called: false, raised: false, lit: [], flame: null } }));
-    expect(app.innerHTML).toContain("没点到你");
+    expect(app.innerHTML).not.toMatch(/night-ritual|没点到你|别偷看/);
     expect(app.innerHTML).not.toContain('data-action="rise"');
     expect(app.innerHTML).not.toContain('data-action="lower"');
+    expect(app.innerHTML).not.toMatch(/flame-name|私密信息测试|等同伴睁眼/);
+  });
+
+  it("shows the matching portrait on the flat card only while reading, even for the last reader", async () => {
+    const click = flatTable(["peek", "finish-peek", "bow"]);
+    await import("./main");
+    handlers.get("room:state")!(nightState("peek"));
+    handlers.get("player:privateState")!(privatePlayer({ servantVariant: "female" }));
+    expect(app.innerHTML).toContain("data-flat");
+    expect(app.innerHTML).not.toMatch(/dm-face|你是『亚瑟忠臣』|私密信息测试/);
+    click("peek");
+    expect(app.innerHTML).toContain('class="dm-face"><span class="portrait portrait-guest role-art"');
+    expect(app.innerHTML).toContain("你是『亚瑟忠臣』");
+    expect(app.innerHTML).not.toContain("私密信息测试");
+    click("finish-peek");
+    handlers.get("room:state")!(nightState("bow"));
+    const [, , ack] = socket.emit.mock.calls.find(([name]) => name === "night:act")!;
+    ack({ ok: true });
+    expect(app.innerHTML).not.toMatch(/dm-face|你是『亚瑟忠臣』|finish-peek/);
+    expect(app.innerHTML).toContain('data-action="bow">闭眼</button>');
+    click("bow");
+    expect(socket.emit.mock.calls.filter(([name]) => name === "night:act").at(-1)![1]).toMatchObject({ action: "bow" });
+    handlers.get("room:state")!(nightState("bow", { done: [identity.playerId] }));
+    expect(app.innerHTML).not.toContain("你是『亚瑟忠臣』");
+    expect(app.innerHTML).not.toContain('data-action="bow"');
+  });
+
+  it("shows a reconnect status instead of offering unusable night gestures", async () => {
+    await import("./main");
+    handlers.get("room:state")!(nightState("peek", { paused: true }));
+    handlers.get("player:privateState")!(privatePlayer());
+    expect(app.innerHTML).toContain("等待重连");
+    expect(app.innerHTML).not.toContain('data-action="peek"');
   });
 
   it("draws my candles on the flat seats when the 3D world is unavailable", async () => {
-    stubElements([], { ".inn-world": {}, ".inn-stage": { querySelector: () => null, querySelectorAll: () => [], setAttribute: vi.fn(), removeAttribute: vi.fn() } });
+    flatTable([]);
     await import("./main");
-    handlers.get("room:state")!(nightState("evil", { looking: true, raised: 1 }));
+    handlers.get("room:state")!(nightState("merlin", { looking: true, raised: 1 }));
     handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林", night: { called: true, raised: true, lit: ["p-host", "p3"], flame: "red" } }));
     expect(app.innerHTML).toContain("data-flat");
     expect(app.innerHTML.match(/class="seat-flame flame-red"/g)).toHaveLength(2);
@@ -1166,13 +1326,13 @@ describe("Night ritual, revolver and next-round ready", () => {
     const state: PublicRoomState = { ...roomState(), phase: "assassin", tableRules: profile(5), gun: { holder: "p-host", early: true } };
     handlers.get("room:state")!(state);
     handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林" }));
-    expect(app.innerHTML).toContain("Host 掏出了左轮，正在选择目标。");
-    expect(app.innerHTML).toContain("Host 提前掏出了左轮。打错人，枪会炸膛。");
+    expect(app.innerHTML).toContain("Host 瞄准中");
+    expect(app.innerHTML).toContain("提前拔枪 · 失手炸膛");
     expect(app.innerHTML).not.toContain('data-action="assassinate"');
     handlers.get("room:state")!({ ...state, gun: { holder: identity.playerId, early: true } });
     handlers.get("player:privateState")!(privatePlayer({ role: "assassin", roleName: "刺客", side: "evil", canAssassinate: true, armed: true }));
-    expect(app.innerHTML).toContain("左轮在手");
-    expect(app.innerHTML).toContain("左轮已经掏出来了，收不回去");
+    expect(app.innerHTML).toContain("瞄准『梅林』");
+    expect(app.innerHTML).toContain("提前拔枪 · 失手炸膛");
     expect(app.innerHTML).toContain('data-action="assassinate"');
   });
 
@@ -1185,9 +1345,10 @@ describe("Night ritual, revolver and next-round ready", () => {
     handlers.get("room:state")!(state);
     handlers.get("player:privateState")!(privatePlayer({ role: "assassin", roleName: "刺客", side: "evil", canDraw: true }));
     expect(app.innerHTML).toContain('data-action="draw-gun"');
-    expect(app.innerHTML).toContain("掏出来就收不回去");
+    expect(app.innerHTML).not.toContain("draw-gun-warning");
     click("draw-gun");
     expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("炸膛"));
     expect(socket.emit.mock.calls.some(([name]) => name === "gun:draw")).toBe(false);
     confirm.mockReturnValue(true);
     click("draw-gun");
@@ -1208,7 +1369,7 @@ describe("Night ritual, revolver and next-round ready", () => {
     expect(socket.emit.mock.calls.find(([name]) => name === "player:setReady")![1]).toMatchObject({ ready: true });
     handlers.get("room:state")!({ ...state, players: state.players.map(player => player.id === identity.playerId ? { ...player, ready: true } : player) });
     expect(app.innerHTML).toContain('data-action="ready" aria-pressed="true"');
-    expect(app.innerHTML).toContain("已准备，等待其他人");
+    expect(app.innerHTML).toContain("全员准备后返回大厅");
     expect(app.innerHTML).toContain("已准备 4 / 4");
   });
 });

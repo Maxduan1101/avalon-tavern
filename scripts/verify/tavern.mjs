@@ -14,6 +14,7 @@ import { chromium, expect } from "@playwright/test";
 import { tsImport } from "tsx/esm/api";
 
 const { SPAN, DISCS, GIRTH } = await tsImport("../../src/shared/floorPlan.ts", import.meta.url);
+const { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS } = await tsImport("../../src/shared/saloon.ts", import.meta.url);
 const host = "127.0.0.1";
 const secret = () => randomBytes(24).toString("base64url");
 const code = secret();
@@ -75,17 +76,32 @@ const act = (peer, name) => activate(peer, action(peer, name));
 const spritePosition = choice => choice.locator(".inn-art").evaluate(el => globalThis.getComputedStyle(el).backgroundPosition);
 const world = peer => peer.page.locator(".inn-room[data-world] .inn-world canvas");
 const stageOf = peer => peer.page.locator(".inn-stage");
-const camera = (peer, name) => activate(peer, peer.page.locator(`[data-camera="${name}"]`));
+const toggleView = peer => activate(peer, peer.page.locator("[data-camera=follow]"));
+// The dealer visits each chair. Allow the whole circuit (and any preceding
+// collection/shuffle) to finish even with five WebGL contexts on the same GPU.
+const dealTimeout = 20_000;
+
+// Check before a click can auto-scroll a clipped control back into view.
+async function checkActionRail(peer, name) {
+  const rail = peer.page.locator(".inn-actions");
+  const button = rail.locator(`[data-action="${name}"]`);
+  await expect(button).toBeVisible({ timeout: dealTimeout });
+  await expect(button).toBeInViewport({ ratio: 1 });
+  const { width } = peer.page.viewportSize();
+  const [panel, stage] = await Promise.all([rail.boundingBox(), stageOf(peer).boundingBox()]);
+  assert.ok(width - panel.x - panel.width <= 25 && panel.x > width * .32, `${name}: right edge`);
+  assert.ok(stage.x + stage.width <= panel.x || stage.y + stage.height <= panel.y, `${name}: clear of table`);
+}
 
 // From the chair the camera is first-person, so most seats are out of frame.
 // The raised camera frames the whole table and keeps every seat selectable.
 async function overview(peer) {
-  if (await stageOf(peer).getAttribute("data-mode") !== "overview") await camera(peer, "minus");
+  if (await stageOf(peer).getAttribute("data-mode") !== "overview") await toggleView(peer);
   await expect(stageOf(peer)).toHaveAttribute("data-mode", "overview");
 }
 
 async function backToChair(peer) {
-  await camera(peer, "reset");
+  if (await stageOf(peer).getAttribute("data-mode") === "overview") await toggleView(peer);
   await expect(stageOf(peer)).toHaveAttribute("data-mode", "seat");
 }
 
@@ -111,7 +127,14 @@ async function enter(browser, origin, index, avatar) {
   }));
   await page.route("**/*.woff2", paceFonts);
   await page.goto(origin);
+  await expect(page.locator("#access-form [data-avatar]")).toHaveCount(9);
+  await expect(page.locator("#access-form [data-avatar=penguin]")).toHaveAttribute("aria-pressed", "true");
   const choice = page.locator(`#access-form [data-avatar="${avatar}"]`);
+  if (avatar === "penguin" || avatar === "snowcat") {
+    await expect(choice).toHaveAccessibleName(avatar === "penguin" ? "雪团企鹅" : "奶盖白猫");
+    await expect(choice.locator(".inn-art")).toHaveCSS("background-image", /heads9\.webp/);
+    await expect(choice.locator(".inn-art")).toHaveCSS("background-position", avatar === "penguin" ? "100% 50%" : "0% 100%");
+  }
   await activate(peer, choice);
   await expect(choice).toHaveAttribute("aria-pressed", "true");
   const position = await spritePosition(choice);
@@ -141,6 +164,7 @@ async function pinchOverview(peer) {
     await touch("touchEnd", 0);
     await expect(stage).toHaveAttribute("data-mode", "overview");
     await expect(seat(peer, peer)).toBeVisible();
+    await expect(peer.page.locator("[data-stick]:is([data-active],[data-floating])")).toHaveCount(0);
     await expect(peer.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
     await backToChair(peer);
   } finally { await session.detach(); }
@@ -152,6 +176,8 @@ async function checkSeats(peers) {
   for (const viewer of peers) {
     await expect(world(viewer)).toBeVisible({ timeout: 15_000 });
     await expect(viewer.page.locator(".inn-room[data-flat]")).toHaveCount(0);
+    await expect(viewer.page.locator(".inn-camera, [data-bar], [data-camera]:not([data-camera=follow])")).toHaveCount(0);
+    await expect(viewer.page.locator("[data-put]:visible, [data-leave-counter]:visible")).toHaveCount(0);
     await expect(stageOf(viewer)).toHaveAttribute("data-mode", "seat");
     await expect(seat(viewer, viewer)).toBeHidden();
     await expect(viewer.page.locator(".inn-seat[data-player-id]:visible").first()).toBeVisible();
@@ -165,13 +191,23 @@ async function checkSeats(peers) {
       const art = card.locator(".inn-body > .inn-actor[data-actor] > .inn-art");
       await expect(art).toBeVisible();
       await expect(art).toHaveCSS("background-position", player.position);
-      if (player.avatar === "twin") await expect(art).toHaveClass(/\bmiku-art\b/);
     }
   }
   const guest = peers[1];
   await act(guest, "ready");
   await expect(action(guest, "ready")).toHaveText("取消准备");
   await act(guest, "wardrobe");
+  const folio = guest.page.locator(".guise-folio");
+  await expect(folio).toHaveAttribute("data-look", guest.avatar);
+  await activate(guest, folio.locator('[data-turn="-1"]'));
+  await expect(folio).toHaveAttribute("data-look", "moss");
+  await expect(folio.locator(".guise-figure")).toHaveCSS("background-image", /looks9\.webp/);
+  await expect(folio.locator("[data-wear]")).toHaveAccessibleName("换上薄荷黑猫");
+  for (let i=0;i<3;i++) await activate(guest, folio.locator('[data-turn="1"]'));
+  await expect(folio).toHaveAttribute("data-look", "bun");
+  await expect(folio.locator("[data-wear]")).toHaveAccessibleName("换上团子和橘子");
+  await expect(guest.page.locator(".inn-wardrobe [aria-pressed=true]")).toHaveAttribute("data-avatar", guest.avatar);
+  await expect(seat(peers[0], guest).locator(".inn-art")).toHaveCSS("background-position", guest.position);
   const fumo = guest.page.locator(".inn-wardrobe [data-avatar=ice]");
   const newPosition = await spritePosition(fumo);
   assert.notEqual(newPosition, guest.position);
@@ -187,6 +223,25 @@ async function checkSeats(peers) {
     await expect(changed).toHaveClass(/\bfumo-art\b/);
     await expect(changed).toHaveCSS("background-position", newPosition);
   }
+  // Wrap backwards from the first portrait and wear the last one from its full-length preview.
+  const host = peers[0];
+  await act(host, "wardrobe");
+  const preview = host.page.locator(".guise-folio");
+  await activate(host, preview.locator('[data-turn="-1"]'));
+  await expect(preview).toHaveAttribute("data-look", "blush");
+  await expect(preview.locator(".guise-figure")).toHaveCSS("background-position", "100% 100%");
+  await expect(preview.locator("[data-wear]")).toHaveAccessibleName("换上浅绯");
+  await activate(host, preview.locator('[data-turn="-1"]'));
+  await expect(preview).toHaveAttribute("data-look", "rose");
+  await expect(preview.locator(".guise-figure")).toHaveCSS("background-position", "50% 100%");
+  await expect(preview.locator("[data-wear]")).toHaveAccessibleName("换上蔷薇");
+  await activate(host, preview.locator('[data-turn="1"]'));
+  await activate(host, preview.locator("[data-wear]"));
+  await expect(seat(guest, host).locator(".inn-art")).toHaveCSS("background-position", "100% 100%");
+  await host.page.reload();
+  await expect(world(host)).toBeVisible({ timeout: 15_000 });
+  await overview(host);
+  await expect(seat(host, host).locator(".inn-art")).toHaveCSS("background-position", "100% 100%");
   for (const peer of peers) await backToChair(peer);
 }
 
@@ -218,18 +273,19 @@ async function press(session, peer, selector, hold) {
 }
 
 // Push sideways, away from the table, until `during` is done.
-async function strafe(peer, during) {
+async function strafe(peer, during, direction = -1) {
   const { page, mobile } = peer;
   if (!mobile) {
-    await page.keyboard.down("ArrowLeft");
+    const key = direction < 0 ? "ArrowLeft" : "ArrowRight";
+    await page.keyboard.down(key);
     try { await during(() => page.keyboard.press("Space")); }
-    finally { await page.keyboard.up("ArrowLeft"); }
+    finally { await page.keyboard.up(key); }
     return;
   }
   const session = await page.context().newCDPSession(page);
   const box = await page.locator("[data-stick]").boundingBox();
   const center = { id: 1, x: box.x + box.width/2, y: box.y + box.height/2 };
-  const thumb = { ...center, x: center.x - box.width*.37 };
+  const thumb = { ...center, x: center.x + direction * box.width * .37 };
   await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
   await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [thumb] });
   try { await during(() => press(session, peer, "[data-move=jump]", [thumb])); }
@@ -254,20 +310,23 @@ async function checkStick(peer, viewer) {
   const page = peer.page;
   await page.bringToFront();
   const stick = page.locator("[data-stick]");
-  await stick.scrollIntoViewIfNeeded();
-  const rect = await stick.boundingBox();
+  const rect = await stageOf(peer).boundingBox();
   const jump = await page.locator("[data-move=jump]").boundingBox();
-  const pivot = {id:1,x:rect.x+rect.width/2,y:rect.y+rect.height/2};
+  const pivot = {id:1,x:rect.x+rect.width*.18,y:rect.y+rect.height*.64};
   const point = {id:1,x:pivot.x+19,y:pivot.y-31};
   const second = {id:2,x:jump.x+jump.width/2,y:jump.y+jump.height/2};
   const session = await page.context().newCDPSession(page);
   const touch = (type,...touchPoints) => session.send("Input.dispatchTouchEvent",{type,touchPoints});
   const walker = viewer.page.locator(`[data-walker="${peer.id}"]`);
   await touch("touchStart",pivot);
+  const floating = page.locator("[data-stick][data-floating][data-active]");
+  await expect(floating).toBeVisible();
+  const base = await floating.boundingBox();
+  assert.ok(Math.hypot(base.x + base.width/2 - pivot.x, base.y + base.height/2 - pivot.y) < 2);
   await expect(page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
   await touch("touchMove",point);
   await expect(walker).toBeAttached();
-  const vector = await stick.evaluate(el => ["x","y"].map(axis => parseFloat(el.style.getPropertyValue("--stick-"+axis))));
+  const vector = await floating.evaluate(el => ["x","y"].map(axis => parseFloat(el.style.getPropertyValue("--stick-"+axis))));
   assert.ok(Math.abs(vector[0]/vector[1]+19/31)<.05);
   await touch("touchStart",point,second);
   await expect(walker.locator(".inn-leap.inn-hop")).toBeAttached();
@@ -276,6 +335,7 @@ async function checkStick(peer, viewer) {
   await expect.poll(() => stick.evaluate(el => parseFloat(el.style.getPropertyValue("--stick-x")))).toBeLessThan(-15);
   await touch("touchEnd");
   await expect(stick).not.toHaveAttribute("data-active","");
+  await expect(stick).not.toHaveAttribute("data-floating","");
   await checkConvergence(peer, walker);
   await sit(peer, viewer);
   await session.detach();
@@ -324,61 +384,105 @@ async function checkWorld(peers) {
   }).toBeLessThan(.012);
   await checkConvergence(mobile, walker);
   await sit(mobile, peers[0]);
-  await mobile.page.locator("[data-camera=reset]").tap();
-  await expect(stageOf(mobile)).toHaveAttribute("data-mode", "seat");
+  await backToChair(mobile);
   await expect(follow).toHaveAttribute("aria-pressed", "false");
 }
 
-// Mix on an actual phone-sized canvas. The first rack position and the glass are
+// Mix on a phone-sized canvas. The back shelf and the glass are
 // screen-space targets inside the stage, even when the canvas extends behind the HUD.
 async function checkCounter(peer, viewer) {
   const { page } = peer;
   await page.bringToFront();
   const stage = stageOf(peer), prompt = stage.locator(".inn-use");
-  await activate(peer, stage.locator("[data-bar]"));
-  await expect(stage).toHaveAttribute("data-mode", "mix", { timeout: 25000 });
-  await expect(prompt).toContainText("0/3");
+  const leave = stage.locator("[data-leave-counter]");
+  // From the second chair, pushing right follows the table's tangent up to the bar.
+  await backToChair(peer);
+  await strafe(peer, () => expect(prompt).toContainText("吧台", { timeout: 15000 }), 1);
+  await expect(stage).toHaveAttribute("data-mode", "follow");
+  await activate(peer, prompt);
+  await expect(stage).toHaveAttribute("data-mode", "mix");
+  await expect(stage.locator("[data-put]")).toBeHidden();
+  await activate(peer, leave);
+  await expect(stage).toHaveAttribute("data-mode", "follow");
+  await expect(leave).toBeHidden();
+  await expect(prompt).toContainText("吧台");
+  await page.keyboard.press("e");
+  await expect(stage).toHaveAttribute("data-mode", "mix");
   const rect = await stage.boundingBox();
   const tap = (x,y) => page.touchscreen.tap(rect.x + rect.width*x, rect.y + rect.height*y);
-  await delay(1000);
-  for (let n=1;n<=3;n++) {
-    // Take the blue bottle from the cabinet, then use the front rack twice.
-    if (n === 1) await tap(.513, .3);
-    else await tap(.11, .49);
-    await expect(prompt).toContainText(n === 1 ? "湖水蓝酿" : "琥珀麦酒");
-    await tap(.5,.63);
-    await expect(prompt).toContainText(n===3 ? "端起酒杯" : n + "/3");
-    await expect(prompt).not.toContainText("倒酒中");
-  }
+  await delay(1400);
+  await tap(.155,.395);
+  const book = page.locator(".cellar-ledger");
+  await expect(book).toBeVisible();
+  const current = await book.locator("h2").textContent();
+  await book.locator("[data-next]").tap();
+  await expect(book.locator("h2")).not.toHaveText(current);
+  await book.locator("[data-close]").tap();
+  await tap(.58,.565);
+  await expect(prompt).toContainText("湖水蓝酿");
+  await tap(.5,.755);
+  await expect(prompt).toContainText("●○○");
+  await tap(.5,.755);
+  await expect(prompt).toContainText("●●○");
+  await tap(.16,.77);
+  await expect(stage.locator("[data-put]")).toHaveText("洗杯");
+  await tap(.717,.565);
+  await expect(prompt).toContainText("月光奶");
+  await tap(.5,.755);
+  await expect(prompt).toContainText("初雪");
   await activate(peer,prompt);
   await expect(stage).toHaveAttribute("data-mode", "follow");
-  await expect(prompt).toContainText("4 口");
+  await expect(prompt).toContainText("抿一口");
   await activate(peer,prompt);
-  await expect(prompt).toContainText("3 口");
+  await delay(SIP_COOLDOWN_MS + 150);
+  await activate(peer,stage.locator("[data-put]"));
+  await expect(stage.locator("[data-put]")).toHaveText("取消");
+  await expect(prompt).toBeDisabled();
+  await tap(.81,.81);
+  await expect(prompt).toContainText("拾起");
+  await delay(SCENE_COOLDOWN_MS + 50);
+  await activate(peer,prompt);
+  await expect(prompt).toContainText("抿一口");
   await sit(peer,viewer);
-  await expect(prompt).toContainText("3 口");
+  await expect(prompt).toContainText("抿一口");
 }
 
-// The opening night waits for every player. Press whatever the raven asks for
+// The opening night waits for every player. Press whatever the dealer asks for
 // on each screen until the leader may pick a team.
 async function checkNight(peers) {
-  const pressed = { peek: new Set(), bow: new Set(), rise: new Set(), lower: new Set() };
+  const pressed = { peek: new Set(), "finish-peek": new Set(), bow: new Set(), rise: new Set(), lower: new Set() };
   const phase = peer => peer.page.locator(".inn-room").getAttribute("data-phase");
   for (const peer of peers) await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "reveal");
+  await Promise.all(peers.map(async peer => {
+    await checkActionRail(peer, "peek");
+    await expect(peer.page.locator(".night-ritual [data-action=peek]")).toBeEnabled({ timeout: dealTimeout });
+    await expect(stageOf(peer)).not.toHaveAttribute("data-dealing", "", { timeout: dealTimeout });
+    await expect(peer.page.locator(".night-note,.night-count,.inn-prompt")).toHaveCount(0);
+    await expect(peer.page.locator(".night-ritual [data-action=peek]")).toHaveText("看牌");
+    await expect(stageOf(peer).locator(".inn-use")).not.toHaveClass(/\bon\b/);
+  }));
   const reader = peers[0];
-  await expect(reader.page.locator(".night-ritual [data-action=peek]")).toBeEnabled();
-  await reader.page.keyboard.down("Space");
-  try {
-    await expect(reader.page.locator(".night-ritual [data-action=peek]")).toBeDisabled();
-    await expect(reader.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
-    pressed.peek.add(reader.id);
-  } finally { await reader.page.keyboard.up("Space"); }
-  const deadline = Date.now() + 90_000;
+  const finish = reader.page.locator(".night-ritual [data-action=finish-peek]");
+  await reader.page.keyboard.press("Space");
+  await expect(reader.page.locator(".night-ritual [data-action=peek]")).toHaveCount(0);
+  await expect(stageOf(reader)).toHaveAttribute("data-peeking", "");
+  await expect(reader.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
+  await expect(finish).toHaveText("看完了");
+  pressed.peek.add(reader.id);
+  // Releasing Space and waiting beyond the old auto-close must both leave the card open.
+  await delay(4000);
+  await expect(stageOf(reader)).toHaveAttribute("data-peeking", "");
+  await checkActionRail(reader, "finish-peek");
+  await activate(reader, finish);
+  await expect(finish).toHaveCount(0);
+  await expect(stageOf(reader)).not.toHaveAttribute("data-peeking", "");
+  pressed["finish-peek"].add(reader.id);
+  const deadline = Date.now() + 120_000;
   await Promise.all(peers.map(async peer => {
     while (await phase(peer) === "reveal") {
       assert.ok(Date.now() < deadline, "The opening night did not finish");
       for (const name of Object.keys(pressed)) {
-        const button = peer.page.locator(`.night-ritual [data-action="${name}"]:enabled`);
+        const button = peer.page.locator(`.night-ritual [data-action="${name}"]:enabled:visible`);
         if (!await button.count()) continue;
         try {
           if (peer.mobile) await button.tap({ timeout: 1500 });
@@ -394,11 +498,24 @@ async function checkNight(peers) {
     await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "team");
   }));
   assert.equal(pressed.peek.size, 5, "Every player looks at their card");
+  assert.equal(pressed["finish-peek"].size, 5, "Every reader explicitly finishes looking");
   assert.equal(pressed.bow.size, 5, "Every player lowers their head");
   // A fresh table uses the standard five-player cast: the evil pair, Merlin and Percival rise;
   // the single villager has nothing to be shown (the two-villager "kin" step only fits six or more).
-  assert.equal(pressed.rise.size, 4, "The raven calls everyone with something to see");
-  assert.ok(pressed.lower.size > 0, "A raised head can be lowered again");
+  assert.equal(pressed.rise.size, 4, "The dealer calls everyone with something to see");
+  assert.deepEqual(pressed.lower, pressed.rise, "Every called player explicitly closes their eyes");
+}
+
+async function checkBallot(peer, first, second) {
+  await expect(action(peer, first)).toBeEnabled({ timeout: dealTimeout });
+  await expect(stageOf(peer)).not.toHaveAttribute("data-dealing", "", { timeout: dealTimeout });
+  for (const name of [first, second]) {
+    const card = action(peer, name);
+    await expect(card).toBeVisible({ timeout: dealTimeout });
+    await expect(card).toHaveClass(first === "vote-yes" ? /\bvote-lamp\b/ : /\bballot-face\b/);
+  }
+  // Only evil players may submit a failed mission.
+  if (second === "vote-no") await expect(action(peer, second)).toBeEnabled({ timeout: dealTimeout });
 }
 
 async function checkWithdrawal(peers) {
@@ -411,6 +528,17 @@ async function checkWithdrawal(peers) {
     return peer;
   }));
   const voter = peers.find(peer => peer !== leader);
+  await checkActionRail(leader, "propose");
+  // The guest who left the bar still has a glass. Its actions and the walking
+  // controls belong at the right edge too, clear of the floating stick.
+  const drinker = peers[1].page;
+  const sip = drinker.locator(".inn-interact .inn-use");
+  await expect(sip).toContainText("抿一口");
+  for (const control of [sip, drinker.locator(".inn-tricks")]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+    const bounds = await control.boundingBox();
+    assert.ok(drinker.viewportSize().width - bounds.x - bounds.width <= 25);
+  }
   await overview(leader);
   const cards = leader.page.locator(".player-card[role=button]");
   await tapStick(voter, .2, -.87);
@@ -438,10 +566,12 @@ async function checkWithdrawal(peers) {
     );
     assert.equal(team.length, 2);
     await act(leader, "propose");
-    for (const peer of peers) await expect(action(peer, "vote-yes")).toBeVisible();
+    await Promise.all(peers.map(peer => checkBallot(peer, "vote-yes", "vote-no")));
     return team;
   }
   const original = await propose(0);
+  await checkActionRail(leader, "withdraw");
+  await checkActionRail(voter, "vote-yes");
   await expect(action(voter, "withdraw")).toBeHidden();
   await act(voter, "vote-no");
   await expect(action(voter, "vote-no")).toBeHidden();
@@ -456,12 +586,31 @@ async function checkWithdrawal(peers) {
   for (const id of original) {
     await expect(leader.page.locator(`.player-card[data-player-id="${id}"]`)).toHaveAttribute("aria-pressed", "true");
   }
+  await expect(stageOf(leader)).toHaveAttribute("data-mode", "overview");
   const replacement = await propose(2);
-  for (const peer of peers) await act(peer, "vote-yes");
-  await expect(action(leader, "withdraw")).toBeHidden();
+  // Vote on the glass switches themselves. One dissenter exercises red and green together.
   for (const peer of peers) {
-    await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "mission");
-    await expect(action(peer, "mission-success")).toBeVisible({ visible: replacement.includes(peer.id) });
+    const box = await stageOf(peer).boundingBox();
+    const focal = Math.min(box.width*.87, box.height*.98);
+    const x = box.x+box.width*.5+(peer === voter ? .20 : -.20)*focal;
+    const y = box.y+box.height*.5-.045*focal;
+    if (peer.mobile) await peer.page.touchscreen.tap(x,y);
+    else await peer.page.mouse.click(x,y);
+  }
+  await expect(stageOf(leader)).toHaveAttribute("data-lights","", {timeout:4000});
+  await expect(leader.page.locator(".lamp-tally")).toHaveText(/4\s*1/);
+  await expect(action(leader, "withdraw")).toBeHidden();
+  await Promise.all(peers.map(async peer => {
+    await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "mission", { timeout: dealTimeout });
+    if (replacement.includes(peer.id)) {
+      await checkBallot(peer, "mission-success", "mission-fail");
+      await checkActionRail(peer, "mission-success");
+    }
+  }));
+  // Check nonparticipants after the team has received its cards.
+  for (const peer of peers.filter(peer => !replacement.includes(peer.id))) {
+    await expect(action(peer, "mission-success")).toBeHidden();
+    await expect(action(peer, "mission-fail")).toBeHidden();
   }
 }
 
@@ -476,7 +625,7 @@ try {
   await waitForServer(child, origin);
   browser = await chromium.launch({ channel: existsSync(chromium.executablePath()) ? "chromium" : "chrome" });
   const peers = [];
-  for (const avatar of ["moss", "kid", "bun", "phone", "twin"]) {
+  for (const avatar of ["moss", "kid", "bun", "snowcat", "penguin"]) {
     peers.push(await enter(browser, origin, peers.length, avatar));
   }
   await checkSeats(peers);
@@ -485,11 +634,11 @@ try {
   await checkMotion(peers[1], peers[0]);
   console.log("Remote movement, jumping and sitting PASS");
   await checkStick(peers[1],peers[0]);
-  console.log("Analog drag, two-finger jump, release and remote convergence PASS");
+  console.log("Floating stick drag, two-finger jump, release and remote convergence PASS");
   await checkWorld(peers);
-  console.log("Tap to walk, follow camera and reset PASS");
+  console.log("Tap to walk, overview toggle and return to chair PASS");
   await checkCounter(peers[1], peers[0]);
-  console.log("Touch bottle selection, three pours, carrying and sipping PASS");
+  console.log("Walk to bar, enter and leave, touch book, shelf, bottle return, three pours, sipping, placing, pickup and seating PASS");
   await checkWithdrawal(peers);
   // Loss of the WebGL context must leave the same table and mission controls usable.
   const participant = await Promise.any(peers.map(async peer => {
@@ -501,9 +650,34 @@ try {
     gl.getExtension("WEBGL_lose_context").loseContext();
   });
   await expect(participant.page.locator(".inn-room[data-flat]")).toBeVisible();
+  const penguin = peers.find(peer => peer.avatar === "penguin");
+  await expect(seat(participant, penguin).locator(".inn-actor > .inn-art")).toHaveCSS("background-image", /heads9\.webp/);
+  await expect(seat(participant, peers[0]).locator(".inn-actor > .inn-art")).toHaveCSS("background-position", "100% 100%");
   await expect(seat(participant, participant)).toBeVisible();
   await expect(action(participant, "mission-success")).toBeEnabled();
   console.log("WebGL loss falls back to the same playable mission PASS");
+  const member = await Promise.any(peers.filter(p => p !== participant).map(async p => {
+    await action(p,"mission-success").waitFor({state:"visible"});
+    return p;
+  }));
+  // The two clients need not share a left/right order. Read this player's order only.
+  const left = await member.page.locator(".mission-buttons button").first().getAttribute("data-action");
+  const box = await stageOf(member).boundingBox();
+  const focal = Math.min(box.width*.84,box.height*1.64);
+  const x = box.x+box.width*.5+(left==="mission-success"?-.28:.28)*focal;
+  const y = box.y+box.height*.5-.04*focal;
+  if (member.mobile) await member.page.touchscreen.tap(x,y);
+  else await member.page.mouse.click(x,y);
+  await expect(action(member, "mission-success")).toBeHidden();
+  await act(participant,"mission-success");
+  await expect(stageOf(member)).toHaveAttribute("data-showdown","");
+  await expect(member.page.locator(".mission-outcome h2")).toBeHidden();
+  await expect(member.page.locator(".mission-outcome h2")).toBeVisible({timeout:10000});
+  for (const p of [member,participant]) {
+    await expect(p.page.locator(".mission-outcome h2")).toHaveText("任务成功");
+    await expect(p.page.locator(".outcome-card.success")).toHaveCount(2);
+  }
+  console.log("Red/green switches, private folded hand, fallback submission and shared reveal PASS");
   assert.deepEqual(errors, []);
   console.log("Opening night, selection while walking, partial vote, withdrawal, replacement team, fresh vote and mission PASS");
 } catch (error) {

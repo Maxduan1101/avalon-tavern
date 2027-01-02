@@ -57,11 +57,12 @@ export function batch(group: T.Group, shadows: boolean | "preserve" = true, matt
 }
 
 export function disposeAssets(...roots: T.Object3D[]) {
-  const assets = new Set<T.Material | T.BufferGeometry | T.Texture>();
+  const assets = new Set<T.Material | T.BufferGeometry | T.Texture | T.Skeleton>();
   const closingScene = roots.some(root => root instanceof T.Scene);
   for (const root of roots) root.traverse(node => {
     if (!(node instanceof T.Mesh || node instanceof T.Points || node instanceof T.Sprite)) return;
     if (node instanceof T.InstancedMesh) node.dispose();
+    if (node instanceof T.SkinnedMesh) assets.add(node.skeleton);
     if (!(node instanceof T.Sprite)) assets.add(node.geometry);
     for (const mat of [node.material].flat()) {
       // Removing a single player's die must not invalidate every costume in the room.

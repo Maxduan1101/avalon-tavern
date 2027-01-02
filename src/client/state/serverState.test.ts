@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PrivatePlayerState, PublicRoomState } from "../../shared/game";
+import { MAIN_SWITCH } from "../../shared/fixtures";
 import { ServerStateStore } from "./serverState";
 
 function publicState(revision: number, phase = "team"): PublicRoomState {
@@ -18,6 +19,19 @@ const privateState: PrivatePlayerState = {
 };
 
 describe("ServerStateStore", () => {
+  it("keeps window and lamp changes during 3D loading without advancing the room frame", () => {
+    const store = new ServerStateStore();
+    const initial = { ...publicState(4), scene: { revision: 2, cups: { p_1: { mix: [1], left: 0 } } } };
+    store.applyPublic(initial);
+    store.applyFixture(MAIN_SWITCH.id, false);
+    expect(store.publicState?.scene?.fixtures).toEqual([]);
+    store.applyFixture(0, true);
+    expect(store.publicState).toEqual({ ...initial, scene: { ...initial.scene, fixtures: [0] } });
+    expect(initial.scene).not.toHaveProperty("fixtures");
+    store.applyPublic({ ...publicState(5), scene: { revision: 4, cups: {} } });
+    expect(store.publicState?.scene?.fixtures).toBeUndefined();
+  });
+
   it("rejects an older public revision from the same room", () => {
     const store = new ServerStateStore();
     expect(store.applyPublic(publicState(4)).accepted).toBe(true);

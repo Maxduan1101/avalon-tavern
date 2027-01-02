@@ -1,11 +1,13 @@
+import { reversedHand } from "../hand";
 import { force } from "../../shared/tableProfile";
 import { type PublicRoomState, FACTION_NAMES, getTeamSize, isForcedLaunch, lockedEvilWin } from "../../shared/game";
 import { icon } from "../icons";
 import { portraitMarkup, rolePortraitCell, seatPortraitMarkup } from "../portraits";
 import { formatRoleName, formatRoleText, formatSettlement } from "../roleLabels";
-import { escapeHtml, getCompletedQuestIndexes, getTargetPlayerCount, getTimerRemainingMs } from "../viewHelpers";
+import { escapeHtml, getCompletedQuestIndexes, getTargetPlayerCount } from "../viewHelpers";
 import type { GameViewContext } from "./context";
-import { FLAME_LABEL, NIGHT_STEP_LABEL, hasLooked, litNames, nightActionOpen, renderFlameList, type NightAction } from "./table";
+import { nightActionOpen, renderFlameList, type NightAction } from "./table";
+import { recordMarkup } from "./history";
 
 export function renderDisclosedRoles(state: PublicRoomState): string {
   const timing = state.tableRules ? "等待刺客确认" : "2 分钟";
@@ -15,70 +17,43 @@ export function renderDisclosedRoles(state: PublicRoomState): string {
     }).join("")}</ul></section>`;
 }
 
-/** The raven's opening night: one small step at a time, never a modal over the table. */
+/** Only an actionable gesture or a private sight belongs beside the shared clock. */
 function renderNightPanel(context: GameViewContext, myId: string): string {
   const { publicState: state, privateState } = context;
   const night = state.night!;
-  const mine = privateState?.night ?? null;
-  const label = NIGHT_STEP_LABEL[night.step];
-  const button = (action: NightAction, text: string, style: string) =>
-    `<button class="btn ${style}" data-action="${action}" ${nightActionOpen(context, myId, action) ? "" : "disabled"}>${text}</button>`;
-  let note: string;
-  let controls = "";
-  if (night.paused) {
-    note = "有人掉线了，仪式先停一停，等他回来再继续。";
-  } else if (night.step === "peek") {
-    note = hasLooked(context, myId) ? "你已经看过牌了，等其他人看完。" : "牌还扣着。翻开看一眼，再把头低下去。";
-    if (context.flat && hasLooked(context, myId) && privateState?.roleName) {
-      note = `你的身份是${escapeHtml(formatRoleName(privateState.roleName))}。等其他人看完。`;
-    }
-    controls = button("peek", `${icon("eye")} 翻开身份牌`, "btn-primary");
-  } else if (night.step === "bow") {
-    // The server only knows who bowed here; whether the card was seen is remembered locally.
-    note = night.done.includes(myId) ? "你已经低下头了，等其他人低头。" : context.peeked ? "把头低下去，闭上眼睛。" : "把头低下去，闭上眼睛。你的牌还没翻开过。";
-    controls = button("bow", "低头", "btn-primary");
-  } else if (night.step === "dawn") {
-    note = night.restless > 0 ? `天亮了。昨晚有 ${night.restless} 个人没等点名就抬了头。` : "天亮了。";
-  } else if (mine?.raised) {
-    const names = litNames(state, mine.lit);
-    note = names ? `抬头看：${names} 面前亮着${mine.flame ? FLAME_LABEL[mine.flame] : ""}烛。` : "你抬着头，桌上没有为你点亮的烛火。";
-    controls = button("lower", "把头低回去", "btn-secondary");
-  } else if (mine?.called) {
-    if (night.looking) note = "被点到的人正在看。";
-    else if (context.raised) note = "你已经抬头了，等其他被点到的人。";
-    else {
-      note = night.step === "together" ? "所有人一起抬头，各看各的烛火。" : "渡鸦点到了你。抬头，看一眼就低回去。";
-      controls = button("rise", "抬头", "btn-primary");
-    }
-  } else {
-    note = "没点到你。把头低着，别偷看别人的烛火。";
-  }
-  return `
-    <section class="action-panel night-ritual" aria-label="入夜仪式">
-      <div class="action-title">${label}</div>
-      <div class="action-content">
-        <p class="night-note">${note}</p>
-        ${renderFlameList(state, mine?.lit ?? [], mine?.flame ?? null)}
-        ${controls}
-        ${state.timer ? `<p class="night-count"><span>剩余</span> <strong data-phase-countdown>${Math.ceil(getTimerRemainingMs(state.timer.deadline) / 1000)} 秒</strong></p>` : ""}
-      </div>
-    </section>
-  `;
-}
+  const mine = privateState?.night;
+  const button = (action: NightAction, text: string) => nightActionOpen(context, myId, action)
+    ? `<button class="btn btn-primary" data-action="${action}">${text}</button>` : "";
 
-/** The revolver waits in the assassin's drawer until they are sure. */
-function renderDrawGun(): string {
-  return `<div class="draw-gun">
-    <p class="draw-gun-warning">掏出来就收不回去。命中梅林，藏锋者获胜。打错人，左轮炸膛，自己出局。</p>
-    <button class="btn btn-danger" data-action="draw-gun">${icon("target")} 掏出左轮</button>
-  </div>`;
+  let content = "";
+  if (night.paused) {
+    content = '<span class="night-status">等待重连</span>';
+  } else if (night.step === "peek" || night.step === "bow") {
+    if (night.step === "peek" && context.reading) {
+      const role = privateState?.role;
+      const face = context.flat && role && privateState.roleName
+        ? `<div class="dm-face">${portraitMarkup(rolePortraitCell(role,privateState.servantVariant),"role-art")}你是${escapeHtml(formatRoleName(privateState.roleName))}</div>` : "";
+      content = face + '<button class="btn btn-primary" data-action="finish-peek">看完了</button>';
+    } else {
+      content = night.step === "peek" ? button("peek", "看牌") : button("bow", "闭眼");
+    }
+  } else if (night.step === "dawn") {
+    if (night.restless) content = `<span class="night-status">${night.restless} 人提前抬头</span>`;
+  } else if (mine?.raised) {
+    content = renderFlameList(state, mine.lit, mine.flame) + button("lower", "看完，闭眼");
+  } else {
+    content = mine?.waiting || context.raised && !night.looking
+      ? '<span class="night-status">等同伴睁眼</span>'
+      : button("rise", "抬头睁眼");
+  }
+  return content ? `<section class="night-ritual" aria-label="入夜" aria-live="polite">${content}</section>` : "";
 }
 
 export function renderActionPanel(context: GameViewContext, myId: string): string {
-  const panel = renderPhasePanel(context, myId);
-  if (!context.privateState?.canDraw) return panel;
-  // The offer rides on top of whatever the current phase shows.
-  return panel.replace(">", `>${renderDrawGun()}`);
+  // The draw confirmation carries the consequences of an early shot.
+  const draw = context.privateState?.canDraw && !context.publicState.recovery
+    ? `<button class="btn btn-danger" data-action="draw-gun">${icon("target")} 拔枪</button>` : "";
+  return draw + renderPhasePanel(context, myId);
 }
 
 function renderPhasePanel(context: GameViewContext, myId: string): string {
@@ -86,20 +61,19 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
   const getTeamSizeForDisplay = (index: number) => publicState?.tableRules?.sizes[index] ?? getTeamSize(getTargetPlayerCount(publicState), index);
 
   const state = publicState!;
-  if (state.recovery) return `<section class="action-panel stage-wait" role="status"><span>对局恢复中</span><strong data-phase-countdown>${Math.ceil(getTimerRemainingMs(state.recovery.deadline) / 1000)} 秒</strong><p>${state.recovery.connected} / ${state.recovery.expected} 位玩家已恢复连接</p></section>`;
+  if (state.recovery) return `<p class="stage-wait" role="status">已重连 ${state.recovery.connected} / ${state.recovery.expected}</p>`;
   const priv = privateState;
   const me = state.players.find((p) => p.id === myId)!;
-  if (state.phase === "reveal" && state.night) return renderNightPanel(context, myId);
-  if (state.phase === "reveal" || state.phase === "proposalResult" || state.phase === "missionResult") {
+  if (state.phase === "reveal") return state.night ? renderNightPanel(context, myId) : "";
+  if (state.phase === "proposalResult" || state.phase === "missionResult") {
     const locked = lockedEvilWin(state);
     const hasAssassin = !state.tableRules || state.tableRules.roles.includes("assassin");
-    let label = "下一阶段 · 下一位队长组队";
-    if (state.phase === "reveal") label = "身份揭晓";
-    else if ((locked || state.score.success >= 3) && !hasAssassin) label = "下一阶段 · 对局结算";
-    else if (locked) label = "藏锋者已胜 · 接下来由刺客出刀";
-    else if (state.score.success >= 3) label = "下一阶段 · 藏锋者密议";
-    else if (state.phase === "missionResult" && !state.tableRules) label = "下一阶段 · 轮流发言";
-    return `<section class="action-panel stage-wait"><span>${label}</span><strong data-phase-countdown>${Math.ceil(getTimerRemainingMs(state.timer?.deadline ?? Date.now()) / 1000)} 秒</strong></section>`;
+    let label = "下一位队长组队";
+    if ((locked || state.score.success >= 3) && !hasAssassin) label = "对局结算";
+    else if (locked) label = "藏锋者已胜 · 胜后刺杀";
+    else if (state.score.success >= 3) label = "藏锋者密议";
+    else if (state.phase === "missionResult" && !state.tableRules) label = "轮流发言";
+    return `<p class="stage-wait" role="status">${label}</p>`;
   }
 
   if (state.phase === "lobby") {
@@ -113,12 +87,12 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
     const isLobbyBusy = !serverConnected;
     const canStart = me.isHost && hasTargetPlayers && allConnected && allReady && !isLobbyBusy;
     const startHint = !hasTargetPlayers
-      ? `等待 ${Math.max(targetPlayerCount - state.players.length, 0)} 名玩家加入`
+      ? `还差 ${Math.max(targetPlayerCount - state.players.length, 0)} 人`
       : !allConnected
-        ? `还有 ${state.players.length - connectedCount} 名玩家离线`
+        ? `${state.players.length - connectedCount} 人离线`
         : allReady
-          ? "所有队员已准备"
-          : `还有 ${readyTargetCount - readyCount} 名队员未准备`;
+          ? ""
+          : `${readyTargetCount - readyCount} 人未准备`;
     return `<div class="inn-lobby">
       ${me.isHost ? `<label class="inn-count">
         <span>${icon("users",18)}本局人数</span>
@@ -126,22 +100,22 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
           ${[5,6,7,8,9,10].map(count => `<option value="${count}" ${count === targetPlayerCount ? "selected" : ""} ${count < state.players.length ? "disabled" : ""}>${count} 人</option>`).join("")}
         </select></label>
         <div class="inn-begin"><button class="btn btn-primary" data-action="start" ${canStart ? "" : "disabled"}>开始游戏</button>
-          <small>${escapeHtml(startHint)}</small></div>` :
+          ${startHint ? `<small>${escapeHtml(startHint)}</small>` : ""}</div>` :
         `<p>已准备 ${readyCount} / ${readyTargetCount}</p>
          <button class="btn ${me.ready ? "btn-secondary" : "btn-primary"}" data-action="ready" ${isLobbyBusy ? "disabled" : ""}>${me.ready ? "取消准备" : "准备"}</button>`}
     </div>`;
   }
 
   if (state.phase === "team") {
+    const forced = state.tableRules ? force(state.tableRules, state.rejectCount) : isForcedLaunch(state.rejectCount, state.players.length);
     if (priv?.canPropose && state.leaderId === myId) {
       const completedQuests = getCompletedQuestIndexes(state);
       const selectedQuest = completedQuests.has(pendingQuestIndex) ? state.questIndex : pendingQuestIndex;
       const selectedTeamSize = getTeamSizeForDisplay(selectedQuest);
       return `
         <div class="action-panel">
-          <div class="action-title">选择队伍</div>
           <div class="action-content">
-            <p class="launch-status">${(state.tableRules?force(state.tableRules,state.rejectCount):isForcedLaunch(state.rejectCount, state.players.length)) ? `已连续否决 ${state.rejectCount} 次，本次队伍提交后强制发车` : `第 ${state.rejectCount + 1} / ${state.tableRules?.attempts??state.players.length} 次提案`}</p>
+            <p class="launch-status">${forced ? "强制发车 · 免表决" : `提案 ${state.rejectCount + 1} / ${state.tableRules?.attempts ?? state.players.length}`}</p>
             <div class="team-candidates" role="group" aria-label="可选队员">${state.players.map(player => {
               const selected = pendingTeam.has(player.id);
               const disabled = (!state.tableRules && !player.connected) || (!selected && pendingTeam.size >= selectedTeamSize) || pendingActions.has("team:propose");
@@ -154,135 +128,41 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
               <span class="selected-names">${[...pendingTeam].map(id => escapeHtml(state.players.find(p => p.id === id)?.name ?? "")).join("、")}</span>
             </div>
             <button class="btn btn-primary" data-action="propose" ${pendingTeam.size === selectedTeamSize ? "" : "disabled"}>
-              ${(state.tableRules?force(state.tableRules,state.rejectCount):isForcedLaunch(state.rejectCount, state.players.length)) ? "确认发车" : "提交队伍"}
+              ${forced ? "确认发车" : "提交队伍"}
             </button>
           </div>
         </div>
       `;
     }
+    return forced ? '<p class="stage-wait" role="status">强制发车 · 免表决</p>' : "";
+  }
+
+  if (state.phase === "vote" || state.phase === "mission") {
+    const voting = state.phase === "vote";
+    const submitted = voting ? state.voteSubmitted.length : state.missionSubmitted.length;
+    const success = '<button class="btn btn-approve ballot-face" data-action="mission-success">' + icon("check") + '<span>成功</span></button>';
+    const failure = `<button class="btn btn-reject ballot-face" data-action="mission-fail"${priv?.canFailMission ? "" : " disabled"}>${icon("close")}<span>失败</span></button>`;
+    const total = voting ? state.players.length : state.proposal.length;
+    const progress = total > 0 ? (submitted / total) * 100 : 0;
+    const autoYes = voting && state.leaderId === myId && state.tableRules?.leaderYes !== false;
+    const canAct = voting ? !autoYes && priv?.canVote : priv?.canMission;
+    const team = voting ? state.proposal.map(id => escapeHtml(state.players.find(p => p.id === id)?.name ?? "?")).join("、") : "";
     return `
       <div class="action-panel">
         <div class="action-content">
-          <p style="text-align: center; opacity: 0.8;">${(state.tableRules?force(state.tableRules,state.rejectCount):isForcedLaunch(state.rejectCount, state.players.length)) ? "本次强制发车，等待队长确认队伍" : "队长正在选择队伍..."}</p>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.phase === "vote") {
-    const teamNames = state.proposal.map(id => state.players.find(p => p.id === id)?.name ?? "?").join("、");
-    const votedCount = state.voteSubmitted.length;
-    const totalVoters = state.players.length;
-    const voteProgress = totalVoters > 0 ? (votedCount / totalVoters) * 100 : 0;
-
-    if (state.leaderId === myId && state.tableRules?.leaderYes!==false) {
-      return `
-        <div class="action-panel">
-          <div class="action-title">等待表决</div>
-          <div class="action-content">
-            <p style="text-align: center; color: var(--parchment); font-size: 0.9rem;">
-              你已提交队伍：${escapeHtml(teamNames)}，已自动投赞成票
-            </p>
-            <div class="vote-progress-container">
-              <div class="vote-progress-bar">
-                <div class="vote-progress-fill" style="width: ${voteProgress}%"></div>
-              </div>
-              <div class="vote-progress-text">${votedCount} / ${totalVoters} 已投票</div>
+          ${team ? `<div class="vote-team" role="group" aria-label="提议队伍">${team}</div>` : ""}
+          <div class="vote-progress-container">
+            <div class="vote-progress-bar">
+              <div class="vote-progress-fill${voting ? "" : " mission-progress"}" style="width: ${progress}%"></div>
             </div>
+            <div class="vote-progress-text">${autoYes ? "自动赞成 · " : ""}${submitted} / ${total} ${voting ? "已投票" : "已提交"}</div>
           </div>
-        </div>
-      `;
-    }
-    if (priv?.canVote) {
-      return `
-        <div class="action-panel">
-          <div class="action-title">投票表决</div>
-          <div class="action-content">
-            <p style="text-align: center; color: var(--parchment); font-size: 0.9rem;">
-              提议队伍：${escapeHtml(teamNames)}
-            </p>
-            <div class="vote-progress-container">
-              <div class="vote-progress-bar">
-                <div class="vote-progress-fill" style="width: ${voteProgress}%"></div>
-              </div>
-              <div class="vote-progress-text">${votedCount} / ${totalVoters} 已投票</div>
-            </div>
+          ${!canAct ? "" : voting ? `
             <div class="vote-buttons">
-              <button class="btn btn-approve" data-action="vote-yes">
-                <span class="btn-icon">${icon("check")}</span>
-                <span>赞成</span>
-              </button>
-              <button class="btn btn-reject" data-action="vote-no">
-                <span class="btn-icon">${icon("close")}</span>
-                <span>反对</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-    return `
-      <div class="action-panel">
-        <div class="action-title">投票中</div>
-        <div class="action-content">
-          <div class="vote-progress-container">
-            <div class="vote-progress-bar">
-              <div class="vote-progress-fill" style="width: ${voteProgress}%"></div>
-            </div>
-            <div class="vote-progress-text">${votedCount} / ${totalVoters} 已投票</div>
-          </div>
-          <p style="text-align: center; opacity: 0.7; font-size: 0.85rem; margin-top: 0.5rem;">
-            等待其他玩家投票...
-          </p>
-        </div>
-      </div>
-    `;
-  }
-
-  if (state.phase === "mission") {
-    const missionProgress = state.proposal.length > 0 ? (state.missionSubmitted.length / state.proposal.length) * 100 : 0;
-
-    if (priv?.canMission) {
-      return `
-        <div class="action-panel">
-          <div class="action-title">执行任务</div>
-          <div class="action-content">
-            <p style="text-align: center; color: var(--gold-crown); font-size: 0.85rem;">
-              选择你的行动
-            </p>
-            <div class="vote-progress-container">
-              <div class="vote-progress-bar">
-                <div class="vote-progress-fill mission-progress" style="width: ${missionProgress}%"></div>
-              </div>
-              <div class="vote-progress-text">${state.missionSubmitted.length} / ${state.proposal.length} 已提交</div>
-            </div>
-            <div class="mission-buttons">
-              <button class="btn btn-approve" data-action="mission-success">
-                <span class="btn-icon">${icon("check")}</span>
-                <span>成功</span>
-              </button>
-              <button class="btn btn-reject" data-action="mission-fail" ${priv.canFailMission ? "" : "disabled"}>
-                <span class="btn-icon">${icon("close")}</span>
-                <span>失败</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-    }
-    return `
-      <div class="action-panel">
-        <div class="action-title">任务进行中</div>
-        <div class="action-content">
-          <div class="vote-progress-container">
-            <div class="vote-progress-bar">
-              <div class="vote-progress-fill mission-progress" style="width: ${missionProgress}%"></div>
-            </div>
-            <div class="vote-progress-text">${state.missionSubmitted.length} / ${state.proposal.length} 已提交</div>
-          </div>
-          <p style="text-align: center; opacity: 0.7; font-size: 0.85rem; margin-top: 0.5rem;">
-            等待队员提交任务卡...
-          </p>
+              <button class="btn vote-lamp green" data-action="vote-yes"><i>${icon("check",20)}</i>赞成</button>
+              <button class="btn vote-lamp red" data-action="vote-no"><i>${icon("close",20)}</i>反对</button>
+            </div>` :
+            `<div class="mission-buttons">${reversedHand(state.phaseId,myId) ? failure+success : success+failure}</div>`}
         </div>
       </div>
     `;
@@ -296,10 +176,9 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
     const leaderName = state.players.find(player => player.id === state.leaderId)?.name ?? "玩家";
     return `
       <div class="action-panel">
-        <div class="action-title">发言时间</div>
         <div class="action-content">
-          <p style="text-align: center; color: var(--gold-bright); font-size: 1.2rem; margin-bottom: 0.75rem;">
-            ${isMyTurn ? "轮到你发言" : `${escapeHtml(speaker?.name ?? "玩家")} 正在发言`}
+          <p class="current-speaker">
+            ${isMyTurn ? "轮到你" : `${escapeHtml(speaker?.name ?? "玩家")} 发言`}
           </p>
           <div class="speech-summary"><span>下一位队长 <strong>${escapeHtml(leaderName)}</strong></span><span>${currentIndex < 0 ? 0 : currentIndex + 1} / ${order.length}</span></div>
           <ol class="speech-roster" aria-label="发言顺序">${order.map((id, index) => {
@@ -308,7 +187,7 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
             return `<li class="speech-member ${id === speaker?.id ? "current" : index < currentIndex ? "finished" : ""}" title="${escapeHtml(player.name)}" ${id === speaker?.id ? 'aria-current="step"' : ""}>${seatPortraitMarkup(player.position, "speech-art", player.avatar)}<span>${escapeHtml(player.name)}</span><span aria-hidden="true">${id === state.leaderId ? icon("crown", 13) : index < currentIndex ? icon("check", 13) : ""}</span></li>`;
           }).join("")}</ol>
           ${isMyTurn ? `
-            <button class="btn btn-secondary" data-action="end-speech" style="margin-top: 1rem;">
+            <button class="btn btn-secondary" data-action="end-speech">
               结束发言
             </button>
           ` : ""}
@@ -319,57 +198,20 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
 
   if (state.phase === "assassin") {
     const locked = lockedEvilWin(state);
-    const notice = locked ? `<p class="final-strike">${locked === "vetoLoss" ? "连续否决达到上限" : "三个任务失败"}，藏锋者已胜。这一刀不影响胜负。</p>` : "";
-    if (state.gun) {
-      // The revolver is out: it cannot go back in the drawer, and an early miss jams it.
-      const early = state.gun.early ? `<p class="final-strike">左轮已经掏出来了，收不回去。命中梅林，藏锋者获胜。打错人，枪会炸膛。</p>` : "";
-      if (state.gun.holder === myId) {
-        return `
-          <div class="action-panel">
-            <div class="action-title">${locked ? "胜后刺杀" : "左轮在手"}</div>
-            <div class="action-content">
-              ${notice}${early}
-              <p style="text-align: center; color: var(--mordred-red); font-size: 0.9rem;">
-                ${locked ? "选择一名玩家完成刺杀" : formatRoleText("选择你认为是梅林的玩家")}
-              </p>
-              <p class="assassin-target">${pendingAssassinTarget ? `已选 ${escapeHtml(state.players.find(p => p.id === pendingAssassinTarget)?.name ?? "")}` : "点名牌可选定目标"}</p>
-              <button class="btn btn-danger" data-action="assassinate" ${pendingAssassinTarget && priv?.canAssassinate ? "" : "disabled"}>${icon("target")} 开枪</button>
-            </div>
-          </div>
-        `;
-      }
-      const holder = escapeHtml(state.players.find(p => p.id === state.gun!.holder)?.name ?? "刺客");
-      return `
-        <div class="action-panel">
-          <div class="action-title">${locked ? "胜后刺杀" : "刺杀阶段"}</div>
-          <div class="action-content">
-            ${notice}${early}
-            <p style="text-align: center; opacity: 0.8;">${holder} 掏出了左轮，正在选择目标。</p>
-          </div>
-        </div>
-      `;
+    const holder = state.gun?.holder;
+    const aiming = holder ? holder === myId : priv?.canAssassinate;
+    const notice = locked ? "藏锋者已胜 · 命中再赢一场" : state.gun?.early ? "提前拔枪 · 失手炸膛" : "";
+    if (!aiming) {
+      const name = state.players.find(p => p.id === holder)?.name;
+      return `<p class="stage-wait" role="status">${name ? `${escapeHtml(name)} 瞄准中` : "刺客瞄准中"}${notice ? `<span class="final-strike">${notice}</span>` : ""}</p>`;
     }
-    if (priv?.canAssassinate) {
-      return `
-        <div class="action-panel">
-          <div class="action-title">${locked ? "胜后刺杀" : "刺杀"}</div>
-          <div class="action-content">
-            ${notice}
-            <p style="text-align: center; color: var(--mordred-red); font-size: 0.9rem;">
-              ${formatRoleText("选择你认为是梅林的玩家")}
-            </p>
-            <p class="assassin-target">${pendingAssassinTarget ? `已选 ${escapeHtml(state.players.find(p => p.id === pendingAssassinTarget)?.name ?? "")}` : "尚未选择目标"}</p>
-            <button class="btn btn-danger" data-action="assassinate" ${pendingAssassinTarget ? "" : "disabled"}>${icon("target")} 确认刺杀</button>
-          </div>
-        </div>
-      `;
-    }
+    const target = state.players.find(p => p.id === pendingAssassinTarget);
     return `
       <div class="action-panel">
-        <div class="action-title">${locked ? "胜后刺杀" : "刺杀阶段"}</div>
         <div class="action-content">
-          ${notice}
-          <p style="text-align: center; opacity: 0.8;">${formatRoleText("刺客正在选择...")}</p>
+          ${notice ? `<p class="final-strike">${notice}</p>` : ""}
+          <p class="assassin-target">${target ? `已选 ${escapeHtml(target.name)}` : formatRoleText("瞄准梅林")}</p>
+          <button class="btn btn-danger" data-action="assassinate" ${target && priv?.canAssassinate ? "" : "disabled"}>${icon("target")} ${holder ? "开枪" : "确认刺杀"}</button>
         </div>
       </div>
     `;
@@ -395,10 +237,14 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
             if (!members.length) return "";
             return `<section class="result-side" style="--members:${members.length}">
               <h3 class="${side}-text">${icon("shield",22)} ${FACTION_NAMES[side]}</h3>
-              ${members.map(r => `<div class="result-player">
+              ${members.map(r => {
+                const seat = state.players.find(p => p.id === r.playerId);
+                return `<div class="result-player">
                 ${portraitMarkup(rolePortraitCell(r.role, r.servantVariant), "roster-art")}
-                <strong>${escapeHtml(state.players.find(p => p.id === r.playerId)?.name ?? "")}</strong><span>${escapeHtml(formatRoleName(r.roleName))}</span>
-              </div>`).join("")}
+                ${recordMarkup(seat?.record)}
+                <strong>${escapeHtml(seat?.name ?? "")}</strong><span>${escapeHtml(formatRoleName(r.roleName))}</span>
+              </div>`;
+              }).join("")}
             </section>`;
           }).join("")}</div>
           <div class="settlement-actions">
@@ -409,15 +255,15 @@ function renderPhasePanel(context: GameViewContext, myId: string): string {
             </button>
           ` : guests.length ? `
             <button class="btn ${me.ready ? "btn-secondary" : "btn-primary"}" data-action="ready" aria-pressed="${me.ready}">
-              ${me.ready ? "已准备，等待其他人" : "准备下一局"}
+              ${me.ready ? "已准备" : "准备下一局"}
             </button>
           ` : ""}
           </div>
-          ${!me.isHost && guests.length ? `<p class="settlement-ready-note">已准备 ${readyGuests} / ${guests.length}。所有在线队员都准备好之后，圆桌会自动回到大厅。</p>` : ""}
+          ${!me.isHost && guests.length ? `<p class="settlement-ready-note">已准备 ${readyGuests} / ${guests.length} · 全员准备后返回大厅</p>` : ""}
         </div>
       </section>
     `;
   }
 
-  return `<div class="action-panel"></div>`;
+  return "";
 }

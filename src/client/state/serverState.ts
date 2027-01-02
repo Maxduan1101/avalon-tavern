@@ -1,4 +1,5 @@
 import type { PrivatePlayerState, PublicRoomState } from "../../shared/game";
+import { DEFAULT_FIXTURES } from "../../shared/fixtures";
 
 export interface ClientIdentity {
   roomCode: string;
@@ -74,6 +75,15 @@ export class ServerStateStore {
     this.currentPublic = next;
     this.publicFingerprint = fingerprint;
     return { accepted: true, changed, wasRecovering: Boolean(previous?.recovery) };
+  }
+
+  applyFixture(id: number, on: boolean): void {
+    const room = this.currentPublic;
+    if (!room?.scene) return;
+    const active = new Set(room.scene.fixtures ?? DEFAULT_FIXTURES);
+    if (on) active.add(id);
+    else active.delete(id);
+    this.applyPublic({ ...room, scene: { ...room.scene, fixtures: [...active] } });
   }
 
   applyPrivate(next: PrivatePlayerState): { accepted: boolean; changed: boolean; hadRole: boolean } {

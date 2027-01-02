@@ -201,7 +201,7 @@ describe("Rules modal", () => {
   it("describes the tavern as it is now", () => {
     const html = renderTableRules(profile(6, "standard"));
     expect(html).toContain("入夜仪式");
-    expect(html).toContain("渡鸦按顺序点名：藏锋者互认、刺客取枪、梅林看红烛、派西维尔看蓝烛、平民认亲。");
+    expect(html).toContain("酒保依次叫醒大家，顺序为坏人互认、刺客取枪、梅林看红烛、派西维尔看蓝烛、平民认亲。");
     expect(html).toContain("左轮");
     expect(html).toContain("随时掏枪");
     expect(html).toContain("左轮炸膛");
@@ -214,7 +214,9 @@ describe("Rules modal", () => {
     const html = renderTableRules(profile(6, "standard"));
     expect(html).toContain("八张空桌");
     expect(html).toContain("WASD、方向键或摇杆");
-    expect(html).toContain("拖动画面自由环视");
+    expect(html).toContain("左半边空白处");
+    expect(html).toContain("右手拖动环视");
+    expect(html).toContain("走近门窗或灯具");
     expect(html).toContain("空格跳跃，R 回座，F 看全桌");
     expect(html).toContain("「跳跃」「回座」「全桌」");
     expect(html).not.toMatch(/冲刺|跳台|跑酷|掷骰|放屁/);
@@ -222,14 +224,9 @@ describe("Rules modal", () => {
 
   it("distinguishes bar controls from walking controls for touch and keyboard", () => {
     const html = renderTableRules(profile(6, "standard"));
-    expect(html).toContain("左上角「吧台」自动走过去");
-    expect(html).toContain("走到吧台前，按 E");
-    expect(html).toContain("再点自己的杯子");
-    expect(html).toContain("把酒瓶拖到杯中");
-    expect(html).toContain("1–6 选瓶，按 E 或点底部按钮倒入一份");
-    expect(html).toContain("倒满三份后，按 E 或点「端起酒杯 · 离开吧台」");
-    expect(html).toContain("再按 E 或点「抿一口」");
-    expect(html).toContain("调酒时按 R 放下杯子，按 Esc 离开吧台");
+    expect(html).toContain("点酒架上的瓶子，再点杯子。点台面归瓶");
+    expect(html).toContain("E 取用，R 归瓶或洗杯，Esc 离开吧台");
+    expect(html).not.toMatch(/六瓶酒|1–6 选瓶|初雪|渡鸦之眼/);
     expect(html).not.toMatch(/留声机|壁炉|摸猫|飞镖|拉灯/);
   });
 
@@ -240,11 +237,11 @@ describe("Rules modal", () => {
     expect(quiet).not.toContain(HOUSE_RULES.kin.blurb);
     const bare = renderTableRules({ ...profile(6, "classic"), house: [] });
     expect(bare).toContain("本桌没有额外规矩。");
-    expect(bare).toContain("渡鸦按顺序点名：藏锋者互认、刺客取枪、梅林看红烛。");
+    expect(bare).toContain("酒保依次叫醒大家，顺序为坏人互认、刺客取枪、梅林看红烛。");
     expect(bare).not.toContain("平民认亲");
     expect(bare).not.toContain("派西维尔看蓝烛");
     const noGun = renderTableRules({ ...profile(5, "standard"), roles: ["servant", "servant", "servant", "servant", "minion"], house: [] });
     expect(noGun).toContain("本桌没有刺客和左轮。");
-    expect(noGun).not.toContain("渡鸦按顺序点名");
+    expect(noGun).not.toContain("酒保依次叫醒大家");
   });
 });

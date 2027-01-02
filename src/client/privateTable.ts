@@ -64,7 +64,7 @@ export function withHouse(current:TableProfile,asked:readonly HouseRuleId[]):Tab
 
 export function renderTableRules(r: TableProfile) {
   const plan = nightPlan(r.roles, r.house);
-  const calls = [["evil","藏锋者互认"],["gun","刺客取枪"],["merlin","梅林看红烛"],["percival","派西维尔看蓝烛"],["kin","平民认亲"]].filter(([step]) => plan.includes(step as (typeof plan)[number])).map(([,label]) => label);
+  const calls = [["evil","坏人互认"],["gun","刺客取枪"],["merlin","梅林看红烛"],["percival","派西维尔看蓝烛"],["kin","平民认亲"]].filter(([step]) => plan.includes(step as (typeof plan)[number])).map(([,label]) => label);
   const house = activeHouse(r.house);
   return `<div class="modal-overlay" data-action="close-modal">
     <article class="modal-content inn-help" data-modal-panel>
@@ -75,23 +75,24 @@ export function renderTableRules(r: TableProfile) {
         ${ruleSummary(r)}
         <h3>入夜仪式</h3>
         ${plan.includes("together")
-          ? "<p>本桌开了「速夜」：看牌、低头之后所有人同时抬头，各看各的烛火，约二十秒就天亮。</p>"
-          : `<p>开局先看牌，再一起低头。${calls.length ? `渡鸦按顺序点名：${calls.join("、")}。` : ""}被点到的人抬头，看别人面前的烛火：红烛是坏人，蓝烛可能是梅林，金烛是认下的同伴。看完低头，谁被点到、看到了什么都不会告诉别人。天亮后开局。</p>`}
+          ? "<p>本桌开了「速夜」。看牌、闭眼后，所有人一起睁眼，各自看烛火。每个人都点完「看完，闭眼」才天亮。</p>"
+          : `<p>点牌翻开身份，点「看完了」扣回去。等大家看完，一起闭眼。${calls.length ? `酒保依次叫醒大家，顺序为${calls.join("、")}。` : ""}轮到你时点「抬头睁眼」。红烛标出坏人，蓝烛标出可能的梅林，金烛标出同伴。每位睁眼的人都点完「看完，闭眼」后，酒保才会继续。</p>`}
         ${r.roles.includes("assassin") ? `<h3>左轮</h3>
         <p>三个任务成功后进入终局：藏锋者讨论，刺客掏出左轮指一个人。打中梅林，反方翻盘；指错了，正方获胜。之后公开全员身份。</p>
         ${r.house.includes("quickDraw") ? "<p>本桌开了「随时掏枪」：入夜仪式结束后，刺客想好了就能掏枪，不必等到终局。早开枪打中梅林，反方立刻获胜；打错则左轮炸膛，刺客倒在自己的枪下，正方获胜。</p>" : ""}
         <p>三个任务失败${r.rejection === "lose" ? "或连续否决达到上限" : ""}，反方已经赢了，这一枪不再改变胜负。</p>` : "<p>本桌没有刺客和左轮。三个任务成功则正方胜，三个任务失败则反方胜。</p>"}
         <h3>酒馆里走动</h3>
-        <p>暖灯下的圆桌是你们的主桌，周围还有八张空桌。等人或组队时，用 WASD、方向键或摇杆走动，也可以点地面走过去。摇杆推得越远，走得越快。</p>
-        <p>拖动画面自由环视。离座后按空格跳跃，R 回座，F 看全桌。手机上点「跳跃」「回座」「全桌」即可。</p>
+        <p>暖灯下的圆桌是你们的主桌，周围还有八张空桌。等人或组队时，用 WASD、方向键或摇杆走动，也可以点地面走过去。手机上按住左半边空白处，向任意方向拖动。推得越远，走得越快。</p>
+        <p>右手拖动环视，走近门窗或灯具可以点一下，电脑按 E。离座后按空格跳跃，R 回座，F 看全桌。手机上点「跳跃」「回座」「全桌」即可。</p>
         <h3>吧台调酒</h3>
-        <p>点左上角「吧台」自动走过去，也可以自己走到吧台前，按 E 或点提示开始调酒。</p>
-        <p>从六瓶酒里点选一瓶，再点自己的杯子，或直接把酒瓶拖到杯中。也可以按数字键 1–6 选瓶，按 E 或点底部按钮倒入一份。</p>
-        <p>倒满三份后，按 E 或点「端起酒杯 · 离开吧台」。再按 E 或点「抿一口」，四口喝完。调酒时按 R 放下杯子，按 Esc 离开吧台。</p>
+        <p>走到吧台旁点「吧台」。拖动视角，点酒架上的瓶子，再点杯子。点台面归瓶。空手点酒杯就能拿起。</p>
+        <p>E 取用，R 归瓶或洗杯，Esc 离开吧台。</p>
         <h3>酒馆规矩</h3>
         ${house.length ? house.map(id => `<p><strong>${HOUSE_RULES[id].name}</strong> ${HOUSE_RULES[id].blurb}</p>`).join("") : "<p>本桌没有额外规矩。</p>"}
         <p>玩家离线或切到后台时，系统会等玩家回来操作。</p>
-        <h3>撤销车队</h3>
+        <h3>组队与出牌</h3>
+        <p>队长点选小人填满空位。绿灯赞成，红灯反对。${r.house.includes("secretBallot") ? "暗票只公布票数。" : "全员投完后一起亮灯。"}</p>
+        <p>队员看清两张牌再点选一张。好人只能出成功。酒保收齐后洗牌，逐张翻开。</p>
         <p>投票结束前队长可以撤销车队，已投选票作废。强制发车后，打出首张任务牌前仍可撤销。</p>
       </div>
     </article>

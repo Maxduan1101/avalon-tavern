@@ -1,9 +1,13 @@
 import * as T from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { BAR, CASKS, DOOR, ROOM, SPOTS, TABLE, SIDE_TABLES } from "../../shared/floorPlan";
-import { stockShelves, Counter, GLASS_SPOT } from "./cellar";
-import { nightOutside, varnishedFloor, woodFibre } from "./moonlight";
+import { BAR, CASKS, ROOM, SPOTS, TABLE, SIDE_TABLES } from "../../shared/floorPlan";
+import { stockShelves, Counter, GLASS_SPOT, WORKTOP } from "./cellar";
+import { stitchedFelt, varnishedFloor, woodFibre } from "./moonlight";
+import { FIXTURES, FRONT_DOOR, MAIN_SWITCH } from "../../shared/fixtures";
+import { winterView } from "./winter";
+import { fittings } from "./fittings";
 import { batch } from "./batch";
+import { Dealer } from "./dealer";
 
 const pi = Math.PI, TAU = pi * 2;
 type Paint = CanvasRenderingContext2D;
@@ -73,14 +77,16 @@ export interface HallParts {
   root: T.Group;
   sky: T.Group;
   counter: Counter;
-  update(now: number, dt: number, mixing: boolean): void;
+  dealer: Dealer;
+  setQuality(shadowSize: number, anisotropy: number, low: boolean): void;
+  update(now: number, dt: number, mixing: boolean, active: (id: number) => boolean): void;
 }
 
 /** Build the whole tavern shell: floor, walls, bar, furniture and the bartender. */
 export function makeHall(shadows: boolean): HallParts {
   const random = seeded(77123);
   const root = new T.Group();
-  root.name = "Rainy tavern";
+  root.name = "Winter tavern";
   const W = ROOM.east - ROOM.west, D = ROOM.south - ROOM.north;
   const cx = (ROOM.east + ROOM.west) / 2, cz = (ROOM.south + ROOM.north) / 2;
   const H = ROOM.height;
@@ -89,11 +95,9 @@ export function makeHall(shadows: boolean): HallParts {
   const clay = (color: number, roughness = .78, metalness = 0) => new T.MeshStandardMaterial({ color, roughness, metalness });
   const lit = new T.MeshStandardMaterial({ vertexColors: true, roughness: .76 });
   const metal = new T.MeshStandardMaterial({ vertexColors: true, roughness: .38, metalness: .45 });
-  const bright = new T.MeshBasicMaterial({ vertexColors: true });
   const cube = new T.BoxGeometry(1, 1, 1);
   const cylinder = new T.CylinderGeometry(1, 1, 1, 32);
   const ball = new T.SphereGeometry(1, 12, 9);
-  const gem = new T.OctahedronGeometry();
   const plane = new T.PlaneGeometry();
 
   const painted = new Map<string, T.BufferGeometry>();
@@ -152,45 +156,30 @@ export function makeHall(shadows: boolean): HallParts {
     wash(ctx,0,0,3.62,3.62,"#100408b4");
     wash(ctx,0,0,4.1,4.1,"#080309fe");
     wash(ctx,0,0,2.7,2.7,"#070308f9");
-    if(!shadows) {
-      ctx.fillStyle="#09050ad4";ctx.beginPath();ctx.arc(0,0,2.47,0,TAU);ctx.fill();
-    }
+    ctx.fillStyle="#09050a9a";ctx.beginPath();ctx.arc(0,0,TABLE.radius+.12,0,TAU);ctx.fill();
     for(const {x,z} of SIDE_TABLES) {
       wash(ctx,x,z,3.25,3.25,"#03010af8");
       wash(ctx,x,z,1.75,1.75,"#050309db");
     }
-    // Diffuse spill through the casement, with the mullion shadows fading over distance.
-    function spill(x:number,z:number,angle:number) {
-      ctx.save();ctx.translate(x,z);ctx.rotate(angle);ctx.transform(1,.24,0,1,0,0);
-      wash(ctx,2.15,0,5.6,3.55,"#78acd8b5");
-      for(let pane=-1;pane<=1;pane++) {
-        const gradient=ctx.createLinearGradient(.8,0,5.8,0);
-        gradient.addColorStop(0,"#8ccccf00");gradient.addColorStop(.11,"#97c6e551");
-        gradient.addColorStop(.58,"#85aadb1f");gradient.addColorStop(1,"#68bddf00");
-        ctx.fillStyle=gradient;ctx.fillRect(.8,pane*1.2-.53,5,1.06);
-      }
-      ctx.restore();
-    }
-    for(const z of [-8,0,8]){
-      spill(ROOM.west,z,0);spill(ROOM.east,z,pi);
-    }
-    for(const x of [-9.8,-5.8,5.8,9.8])spill(x,ROOM.south,-pi/2);
     for(const {x,z} of SIDE_TABLES)wash(ctx,x,z,2.6,2.5,"#090c16eb");
     for(const x of [-1,1]) wash(ctx,15.9*x,0,1.8,27,"#060308cb");
     wash(ctx,0,BAR.front,10,2,"#080309c8");
     wash(ctx,0,ROOM.south,22,2,"#050308d1");
   });
-  const floor = mesh(root, plane, varnishedFloor(floorMap), cx, 0, cz, W, D);
+  const lampPower = {value:1};
+  const winter = winterView();
+  const floor = mesh(root, plane, varnishedFloor(floorMap,lampPower,winter.apertures), cx, 0, cz, W, D);
   floor.rotation.x = -pi / 2;
   floor.receiveShadow = true;
-  if (!shadows) {
-    const shade = texture(128,128,ctx => {
+  const underTable = mesh(root,plane,new T.MeshBasicMaterial({
+    map:texture(128,128,ctx=>{
       const gradient = ctx.createRadialGradient(64,64,0,64,64,64);
       gradient.addColorStop(0,"#0e060bfc"); gradient.addColorStop(.73,"#10070de8"); gradient.addColorStop(1,"#10070d00");
       ctx.fillStyle=gradient;ctx.fillRect(0,0,128,128);
-    });
-    mesh(root,plane,new T.MeshBasicMaterial({map:shade,transparent:true,depthWrite:false}),0,.008,0,6.6,6.6).rotation.x=-pi/2;
-  }
+    }), transparent:true, depthWrite:false,
+  }),0,.008,0,TABLE.radius*2.78,TABLE.radius*2.78);
+  underTable.rotation.x = -pi/2;
+  underTable.visible = !shadows;
 
   // ---------------------------------------------------------------- shell: walls and ceiling
   const wallMap = texture(1024, 512, ctx => {
@@ -202,12 +191,37 @@ export function makeHall(shadows: boolean): HallParts {
   });
   wallMap.wrapS = wallMap.wrapT = T.RepeatWrapping;
   const walls = new T.Group();
+  const obliqueMaps = [floorMap];
   const mkWall = (x: number, z: number, rotY: number, width: number) => {
     const map = wallMap.clone();
+    obliqueMaps.push(map);
     map.repeat.set(width / 8.4, H / 4.5);
     map.needsUpdate = true;
-    const wall = new T.Mesh(plane, new T.MeshStandardMaterial({ map, roughness: .67, bumpMap:map, bumpScale:.022,color: 0xcdd5e3 }));
-    wall.position.set(x, H / 2, z); wall.rotation.y = rotY; wall.scale.set(width, H, 1);
+    // Build a single continuous run of planks, with real openings. The
+    // door starts at the threshold, the other cutouts start at their sills.
+    const outline = new T.Shape();
+    const half = width / 2;
+    outline.moveTo(-half, 0);
+    for (const f of FIXTURES) {
+      if (f.rotation !== rotY || (f.kind !== "window" && f.kind !== "door")) continue;
+      const center = (f.x - x) * Math.cos(rotY) - (f.z - z) * Math.sin(rotY);
+      const left = center - f.width / 2, right = center + f.width / 2, top = f.sill + f.height;
+      if (!f.sill) {
+        outline.lineTo(left, 0); outline.lineTo(left, top);
+        outline.lineTo(right, top); outline.lineTo(right, 0);
+      } else {
+        const cut = new T.Path();
+        cut.moveTo(left, f.sill); cut.lineTo(left, top); cut.lineTo(right, top);
+        cut.lineTo(right, f.sill); cut.closePath();
+        outline.holes.push(cut);
+      }
+    }
+    outline.lineTo(half, 0); outline.lineTo(half, H); outline.lineTo(-half, H); outline.closePath();
+    const shell = new T.ShapeGeometry(outline);
+    const uv = shell.getAttribute("uv");
+    for (let i=0; i<uv.count; i++) uv.setXY(i, uv.getX(i) / width + .5, uv.getY(i) / H);
+    const wall = new T.Mesh(shell, new T.MeshStandardMaterial({ map, roughness: .67, bumpMap:map, bumpScale:.022,color: 0xcdd5e3 }));
+    wall.position.set(x, 0, z); wall.rotation.y = rotY;
     walls.add(wall);
     return wall;
   };
@@ -219,10 +233,16 @@ export function makeHall(shadows: boolean): HallParts {
 
   // Wainscot and picture rail run along all four walls.
   const trim = new T.Group();
-  for (const [x0, x1, z, flip] of [[ROOM.west, ROOM.east, ROOM.north + .07, 1], [ROOM.west, ROOM.east, ROOM.south - .07, -1]] as const) {
-    block(trim, darkWood, (x0 + x1) / 2, .55, z, W, 1.1, .12);
-    block(trim, oak, (x0 + x1) / 2, 1.11, z, W, .07, .17);
-    block(trim, timber, (x0 + x1) / 2, 1.2, z + flip * .02, W, .08, .2);
+  const jamb = FRONT_DOOR.width / 2;
+  for (const [x0, x1, z, flip] of [
+    [ROOM.west, ROOM.east, ROOM.north + .07, 1],
+    [ROOM.west, FRONT_DOOR.x - jamb, ROOM.south - .07, -1],
+    [FRONT_DOOR.x + jamb, ROOM.east, ROOM.south - .07, -1],
+  ]) {
+    const span = x1 - x0;
+    block(trim, darkWood, (x0 + x1) / 2, .55, z, span, 1.1, .12);
+    block(trim, oak, (x0 + x1) / 2, 1.11, z, span, .07, .17);
+    block(trim, timber, (x0 + x1) / 2, 1.2, z + flip * .02, span, .08, .2);
     for (let x = x0 + .5; x < x1; x += 1.07) block(trim, walnut, x, .55, z + flip * .065, .09, 1.02, .03);
   }
   for (const [z0, z1, x, flip] of [[ROOM.north, ROOM.south, ROOM.west + .07, 1], [ROOM.north, ROOM.south, ROOM.east - .07, -1]] as const) {
@@ -271,20 +291,31 @@ export function makeHall(shadows: boolean): HallParts {
     const spoke=block(pendant,brass,Math.cos(a)*.71,5.229,Math.sin(a)*.71,.667,.022,.023,metal);
     spoke.rotation.order="YXZ"; spoke.rotation.y=-a; spoke.rotation.z=-.536;
   }
-  round(pendant,0xe0b272,0,4.895,0,.963,.08,bright);
-  round(pendant,0xffddb7,0,4.858,0,.797,.032,bright);
+  const diffuser = new T.MeshBasicMaterial({ vertexColors:true });
+  round(pendant,0xe0b272,0,4.895,0,.963,.08,diffuser);
+  round(pendant,0xffddb7,0,4.858,0,.797,.032,diffuser);
   sky.add(batch(ceiling,false),batch(pendant,false));
   root.add(sky);
 
   // ---------------------------------------------------------------- the round table
   const table = new T.Group();
-  const tableMap = texture(1024, 1024, ctx => {
-    ctx.translate(512, 512); ctx.scale(1024 / (TABLE.radius * 2), 1024 / (TABLE.radius * 2));
+  const pixels = 1536;
+  const tableMap = texture(pixels, pixels, ctx => {
+    ctx.translate(pixels/2, pixels/2); ctx.scale(pixels / (TABLE.radius * 2), pixels / (TABLE.radius * 2));
     const cloth = ctx.createRadialGradient(-.5, -.5, .2, 0, 0, TABLE.radius);
-    cloth.addColorStop(0, "#225352"); cloth.addColorStop(.55, "#184548"); cloth.addColorStop(.88, "#113338"); cloth.addColorStop(1, "#082329");
+    cloth.addColorStop(0, "#12373c"); cloth.addColorStop(.55, "#133a3d"); cloth.addColorStop(.88, "#113338"); cloth.addColorStop(1, "#082329");
     ctx.fillStyle = cloth;
     ctx.beginPath(); ctx.arc(0, 0, TABLE.radius, 0, TAU); ctx.fill();
-    ctx.strokeStyle = "#ac915c"; ctx.lineWidth = .027;
+    // A recessed leather rail, saddle stitches and brass pins at the player's fingertips.
+    const rail = ctx.createRadialGradient(0,0,TABLE.radius-.17,0,0,TABLE.radius);
+    rail.addColorStop(0,"#28161e");rail.addColorStop(.48,"#78453a");rail.addColorStop(1,"#221a21");
+    ctx.strokeStyle = rail; ctx.lineWidth = .17;
+    ctx.beginPath(); ctx.arc(0,0,TABLE.radius-.085,0,TAU); ctx.stroke();
+    ctx.strokeStyle = "#cea167"; ctx.lineWidth = .009;
+    ctx.setLineDash([.041,.019]);
+    ctx.beginPath(); ctx.arc(0,0,TABLE.radius-.126,0,TAU); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "#ac915c"; ctx.lineWidth = .018;
     ctx.beginPath(); ctx.arc(0, 0, TABLE.radius - .17, 0, TAU); ctx.stroke();
     ctx.lineWidth = .018;
     ctx.beginPath(); ctx.arc(0, 0, TABLE.radius - .3, 0, TAU); ctx.stroke();
@@ -296,13 +327,24 @@ export function makeHall(shadows: boolean): HallParts {
     ctx.globalAlpha = .22;
     ctx.beginPath(); ctx.arc(0, 0, .62, 0, TAU); ctx.stroke();
     ctx.beginPath(); ctx.arc(0, 0, .7, 0, TAU); ctx.stroke();
+    // A gilt compass under the candles, and the circular path of the mission seals.
+    for(const r of [.91,1.26,1.61,1.66,2.32]) {
+      ctx.lineWidth = r===1.26?.026:.009;
+      ctx.beginPath(); ctx.arc(0,0,r,0,TAU); ctx.stroke();
+    }
+    for(let i=0;i<16;i++){
+      ctx.rotate(TAU/16);
+      const length = i%2?.63:.86;
+      ctx.beginPath();ctx.moveTo(-.098,.25);ctx.lineTo(0,length);ctx.lineTo(.098,.25);ctx.closePath();ctx.stroke();
+      ctx.lineTo(0,.21);ctx.lineTo(0,length);ctx.fillStyle="#bf9f5e";ctx.fill();
+    }
     ctx.globalAlpha=.55;
     for(let j=0;j<48;j++){
       ctx.rotate(TAU/48);
-      ctx.beginPath();ctx.arc(0,-2.118,.012,0,TAU);ctx.fillStyle="#ffe2a0";ctx.fill();
+      ctx.beginPath();ctx.arc(0,-(TABLE.radius-.235),.012,0,TAU);ctx.fillStyle="#ffe2a0";ctx.fill();
       if (j%4===0) continue;
       ctx.lineWidth=.006;
-      ctx.beginPath();ctx.moveTo(-.07,-1.985);ctx.quadraticCurveTo(0,-1.94,.07,-1.985);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(-.07,-2.835);ctx.quadraticCurveTo(0,-2.79,.07,-2.835);ctx.stroke();
     }
     // Broken gold thread on the felt and a shadow beneath the candlestick.
     ctx.globalAlpha=.43;
@@ -323,13 +365,13 @@ export function makeHall(shadows: boolean): HallParts {
     // The felt nap catches light along alternating rows of thread.
     ctx.save();ctx.resetTransform();ctx.globalAlpha=.12;
     ctx.fillStyle="#021b20";
-    for(let y=0;y<1024;y+=3)ctx.fillRect(0,y,1024,1);
-    for(let x=0;x<1024;x+=3)ctx.fillRect(x,0,1,1024);
+    for(let y=0;y<pixels;y+=3)ctx.fillRect(0,y,pixels,1);
+    for(let x=0;x<pixels;x+=3)ctx.fillRect(x,0,1,pixels);
     ctx.restore();
     ctx.globalAlpha=.22;
     for(let j=0;j<23000;j++){
       ctx.fillStyle=random()>.5?"#c9eadc":"#051815";
-      ctx.fillRect((random()-.5)*4.7,(random()-.5)*4.7,.004,.007);
+      ctx.fillRect((random()-.5)*2*TABLE.radius,(random()-.5)*2*TABLE.radius,.004,.007);
     }
     ctx.globalAlpha=1;
     wash(ctx,0,0,.59,.59,"#030806ff");
@@ -340,16 +382,15 @@ export function makeHall(shadows: boolean): HallParts {
       ctx.fillRect(Math.cos(a) * r, Math.sin(a) * r, .05 + random() * .2, .012 + random() * .02);
     }
   });
-  const clothMat = new T.MeshPhysicalMaterial({map:tableMap, roughness:.96, bumpMap:tableMap, bumpScale:.011,
-    sheen:.34, sheenColor:0x8aa8ac, sheenRoughness:.9});
+  const clothMat = stitchedFelt(tableMap);
   round(table, darkWood, 0, .07, 0, 1.02, .14);
   round(table, brass, 0, .15, 0, .98, .035, metal);
   const stem=new T.LatheGeometry([[.94,.15],[.78,.22],[.74,.26],[.71,.3],[.51,.35],[.43,.42],[.46,.5],[.44,.55],[.45,.61],[.53,.71],[1.05,.82]].map(([r,y])=>new T.Vector2(r,y)),48);
   mesh(table,stem,clay(walnut),0,0,0,1,1);
   for (const y of [.28,.57,.67,.71]) bead(table,0,y,0,y===.28?.736:y===.57?.453:.519,.02,brass);
   round(table, bronze, 0, .46, 0, .6, .08, metal);
-  round(table, walnut, 0, .86, 0, 1.9, .16);
-  round(table, bronze, 0, .93, 0, 2.16, .04, metal);
+  round(table, walnut, 0, .86, 0, TABLE.radius-.45, .16);
+  round(table, bronze, 0, .93, 0, TABLE.radius-.19, .04, metal);
   const edgeGrain=texture(1024,96,ctx=>{
     boards(ctx,1024,96,96,seeded(304),23);
     woodFibre(ctx,1024,96,96,seeded(305));
@@ -357,12 +398,12 @@ export function makeHall(shadows: boolean): HallParts {
   });
   edgeGrain.wrapS=T.RepeatWrapping;edgeGrain.repeat.x=3;
   const edgeWood=new T.MeshStandardMaterial({map:edgeGrain,bumpMap:edgeGrain,bumpScale:.014,roughness:.34});
-  const edgeShape = new T.LatheGeometry([[2.25,-.24],[2.35,-.237],[2.382,-.213],[2.384,-.195],
-    [2.373,-.178],[2.373,-.092],[2.393,-.072],[2.401,-.045],[2.39,-.012],[2.361,.008],[2.329,.009],[2.302,-.01]]
-    .map(([x,y])=>new T.Vector2(x,y)),128);
+  const edgeShape = new T.LatheGeometry([[-.1,-.24],[0,-.237],[.032,-.213],[.034,-.195],
+    [.023,-.178],[.023,-.092],[.043,-.072],[.051,-.045],[.04,-.012],[.011,.008],[-.021,.009],[-.048,-.01]]
+    .map(([x,y])=>new T.Vector2(TABLE.radius+x,y)),128);
   mesh(table,edgeShape,edgeWood,0,TABLE.top,0,1,1);
   round(table, darkWood, 0, TABLE.top - .134, 0, TABLE.radius - .03, .21);
-  const topMesh = new T.Mesh(new T.CircleGeometry(TABLE.radius - .02, 64), clothMat);
+  const topMesh = new T.Mesh(new T.CircleGeometry(TABLE.radius - .02, 128), clothMat);
   topMesh.rotation.x = -pi / 2;
   topMesh.position.y = TABLE.top + .001;
   topMesh.receiveShadow = true;
@@ -372,14 +413,22 @@ export function makeHall(shadows: boolean): HallParts {
   bead(table,0,TABLE.top-.19,0,TABLE.radius+.01,.016,bronze);
   for(let i=0;i<64;i++){
     const a=i*TAU/64;
-    round(table,brass,Math.sin(a)*2.372,TABLE.top-.135,Math.cos(a)*2.372,.024,.024,metal,ball);
+    round(table,brass,Math.sin(a)*(TABLE.radius+.022),TABLE.top-.135,Math.cos(a)*(TABLE.radius+.022),.024,.024,metal,ball);
   }
-  root.add(batch(table, shadows));
+  obliqueMaps.push(tableMap,edgeGrain);
+  root.add(batch(table));
 
   // Central candle cluster and a coaster.
   const centre = new T.Group();
   round(centre, bronze, 0, TABLE.top + .03, 0, .26, .06, metal);
   round(centre, brass, 0, TABLE.top + .07, 0, .22, .04, metal);
+  bead(centre,0,TABLE.top+.035,0,.259,.012);
+  bead(centre,0,TABLE.top+.089,0,.216,.009,bronze);
+  round(centre, darkWood, 0, TABLE.top+.09,0,.202,.008);
+  for (let i=0;i<16;i++) {
+    const a=i*TAU/16;
+    round(centre, brass, Math.sin(a)*.237, TABLE.top+.061, Math.cos(a)*.237, .01,.008,metal,ball);
+  }
   const haloMap=texture(128,128,ctx=>{
     const light=ctx.createRadialGradient(64,64,0,64,64,64);
     light.addColorStop(0,"#fff6d1ef");light.addColorStop(.14,"#ffd595b0");
@@ -393,11 +442,12 @@ export function makeHall(shadows: boolean): HallParts {
     group.add(sprite);
     return sprite;
   };
-  glow(sky,0,4.61,0,4.85,.33);
+  const pendantGlow = glow(sky,0,4.61,0,4.85,.33);
   // A single soft volume inside the shade, with no screen-space effects.
   const shaft = new T.Mesh(new T.CylinderGeometry(.91,2.64,3.64,40,8,true),
     new T.ShaderMaterial({
       transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{ power:lampPower },
       vertexShader:`
         varying float density;
         void main(){
@@ -408,9 +458,10 @@ export function makeHall(shadows: boolean): HallParts {
         }
       `,
       fragmentShader:`
+        uniform float power;
         varying float density;
         void main(){
-          gl_FragColor=vec4(.94,.74,.51,density*.085);
+          gl_FragColor=vec4(.94,.74,.51,density*.085*power);
         }
       `,
     }));
@@ -421,17 +472,27 @@ export function makeHall(shadows: boolean): HallParts {
   const tips:T.Mesh[]=[];
   const flameShape=new T.LatheGeometry([[0,0],[.017,.009],[.022,.036],[.017,.073],[.009,.097],[0,.146]]
     .map(([x,y])=>new T.Vector2(x,y)),12);
-  const wickLight = new T.MeshBasicMaterial({color:0xffeabd,toneMapped:false});
+  // The hottest area is just above the wick. Cool the base, leave a
+  // white core, and taper to transparent orange at the tip.
+  const wickLight = new T.MeshBasicMaterial({ vertexColors:true, toneMapped:false, transparent:true, depthWrite:false });
+  const heat:number[] = [];
+  const flameY=flameShape.getAttribute("position");
+  for(let i=0;i<flameY.count;i++) {
+    const u=flameY.getY(i)/.146;
+    const core=Math.max(0,1-Math.abs(u-.29)*1.64);
+    heat.push(u<.07?.47:1, .36+.61*core, u<.07?.86:.08+.65*core, 1 - .79*Math.pow(u,4));
+  }
+  flameShape.setAttribute("color",new T.Float32BufferAttribute(heat,4));
   for (const [dx, dz, h] of [[0, 0, .34], [.1, .06, .22], [-.09, .07, .28]] as const) {
     mesh(centre,cylinder,wax, dx, TABLE.top + .08 + h / 2, dz, .055, h, .055);
     const base=TABLE.top+.08+h;
     round(centre,0x281612,dx,base+.015,dz,.007,.039);
     const tip=mesh(root,flameShape,wickLight,dx,base+.018,dz,1,1);
     tips.push(tip);
-    flames.push(glow(root,dx,base+.076,dz,.69,.66));
+    flames.push(glow(root,dx,base+.076,dz,.62,.42));
     for(let j=0;j<4;j++)round(centre,0xffe7ba,dx+.05*Math.cos(j*1.7),base-.034,dz+.05*Math.sin(j*1.7),.011,.055*random()+.03,lit,ball);
   }
-  root.add(batch(centre, shadows));
+  root.add(batch(centre));
 
   // ---------------------------------------------------------------- chairs (placed per game, cloned)
   const chairProto = makeChairGeometry(clay, cube, cylinder, ball);
@@ -478,7 +539,7 @@ export function makeHall(shadows: boolean): HallParts {
 
   // Panelled bar and seven bays of back stock, kept dark outside a close-up.
   const bar=new T.Group();
-  const bz=(BAR.front+BAR.back)/2, bw=BAR.east-BAR.west;
+  const bz=WORKTOP.z, bw=BAR.east-BAR.west;
   block(bar,darkWood,0,.6,bz,bw,1.2,1.12);
   for(let i=-5;i<=5;i++){
     block(bar,walnut,i*1.17,.65,BAR.front-.09,1.12,.92,.09);
@@ -502,11 +563,12 @@ export function makeHall(shadows: boolean): HallParts {
       ctx.strokeStyle=i%3?"#421e134f":"#ffe5951b"; ctx.lineWidth=random()*1.7+.5;ctx.stroke();
     }
     const glassX=512+GLASS_SPOT.x*1024/(bw+.25);
-    const glassZ=96+(GLASS_SPOT.z-bz)*192/1.52;
+    const glassZ=96+(GLASS_SPOT.z-bz)*192/WORKTOP.depth;
     wash(ctx,glassX,glassZ,160,86,"#d7ebf433");
     wash(ctx,glassX,glassZ,32,43,"#030512d4");
   });
-  mesh(bar,cube,new T.MeshStandardMaterial({map:worktop,roughness:.32,bumpMap:worktop,bumpScale:.012}),0,BAR.top-.008,bz,bw+.25,.018,1.52);
+  obliqueMaps.push(worktop);
+  mesh(bar,cube,new T.MeshStandardMaterial({map:worktop,roughness:.32,bumpMap:worktop,bumpScale:.012}),0,BAR.top-.008,bz,WORKTOP.width,.018,WORKTOP.depth);
   for(const h of [1.17,1.279]) block(bar,brass,0,h,BAR.front+.069,bw+.2,.024,.024,metal);
   round(bar,brass,0,.25,BAR.front+.16,.038,bw,metal).rotation.z=pi/2;
   for(let i=-6;i<=6;i+=2)block(bar,bronze,i,.25,BAR.front+.086,.06,.06,.19,metal);
@@ -520,7 +582,14 @@ export function makeHall(shadows: boolean): HallParts {
     ctx.fillRect(0,0,512,256);
     for (const x of [0,512]) wash(ctx,x,128,115,420,"#01040aee");
   });
-  const panel = new T.MeshStandardMaterial({map:recess,roughness:.74});
+  // The back of each cubby catches a narrow pool of amber reflected light.
+  // Bake it once. No light per bottle and no added shadow passes.
+  const backing = texture(256,128,ctx=>{
+    ctx.fillStyle="#040303";ctx.fillRect(0,0,256,128);
+    wash(ctx,128,88,136,83,"#b46125ce");
+    wash(ctx,128,108,109,32,"#f99a4c90");
+  });
+  const panel = new T.MeshStandardMaterial({map:recess,roughness:.74,emissiveMap:backing,emissive:0xffddba});
   const rail = new T.MeshStandardMaterial({map:edgeGrain,roughness:.37});
   const back = ROOM.north+.57;
   block(bar,darkWood,0,2.58,back-.34,13.72,5.16,.28);
@@ -551,27 +620,14 @@ export function makeHall(shadows: boolean): HallParts {
   block(bar,walnut,0,5.26,back+.08,13.8,.23,1);
   block(bar,bronze,0,5.39,back+.1,13.89,.047,1.09,metal);
   const shelves=stockShelves(root,back+.17,random);
-  mesh(bar,cube,rail,SPOTS.mix.x,BAR.top+.06,BAR.back+.34,3.32,.12,.49);
-  block(bar,darkWood,SPOTS.mix.x,BAR.top+.018,BAR.back+.34,3.37,.034,.52);
-  block(bar,bronze,SPOTS.mix.x,BAR.top+.107,BAR.back+.58,3.34,.019,.03,metal);
-  block(bar,brass,SPOTS.mix.x,BAR.top+.073,BAR.back+.592,3.33,.018,.018,metal);
   round(bar,0x432e1d,GLASS_SPOT.x,BAR.top+.009,GLASS_SPOT.z,.253,.018);
   bead(bar,GLASS_SPOT.x,BAR.top+.018,GLASS_SPOT.z,.239,.006);
   root.add(batch(bar,false));
   const counter = new Counter(root,shelves);
 
-  // ---------------------------------------------------------------- front door (south) and coat stand
-  const door = new T.Group();
-  block(door, timber, DOOR.x, 1.3, ROOM.south - .1, 1.62, 2.6, .2);
-  block(door, darkWood, DOOR.x, 1.28, ROOM.south - .22, 1.42, 2.44, .08);
-  for (const [y, h] of [[.46, .62], [1.28, .74], [2.06, .64]] as const) {
-    block(door, walnut, DOOR.x, y, ROOM.south - .27, 1.0, h, .06).rotation.x = 0;
-    block(door, oak, DOOR.x, y, ROOM.south - .305, .84, h - .16, .03);
-  }
-  block(door, 0x2a1a14, DOOR.x - .42, 1.2, ROOM.south - .33, .5, .9, .02);
-  for (let i = 0; i < 6; i++) for (let j = 0; j < 10; j++) block(door, 0x16221e, DOOR.x - .42 + (j - 2.5) * .075, .82 + i * .14, ROOM.south - .345, .05, .11, .01);
-  round(door, brass, DOOR.x + .48, 1.2, ROOM.south - .34, .06, .08, metal, ball);
-  root.add(batch(door, shadows));
+  const decor = fittings(haloMap);
+  root.add(decor.root, winter.root);
+
   const coat = new T.Group();
   const csx = 3.5, csz = ROOM.south - .82;
   round(coat, darkWood, csx, .05, csz, .28, .1);
@@ -584,7 +640,7 @@ export function makeHall(shadows: boolean): HallParts {
   block(coat, 0x5a2c2c, csx - .16, 1.38, csz - .06, .3, .8, .22, lit, -.08);
   round(coat, 0x2b201a, csx, 2.08, csz, .16, .1, lit);
   round(coat, 0x2b201a, csx, 2.18, csz, .11, .14, lit);
-  root.add(batch(coat, shadows));
+  root.add(batch(coat, false));
 
   // ---------------------------------------------------------------- casks by the cellar corner
   const caskGroup = new T.Group();
@@ -601,7 +657,7 @@ export function makeHall(shadows: boolean): HallParts {
     profile.push(new T.Vector2(0, h + .01));
     const barrel = new T.Mesh(new T.LatheGeometry(profile, 18), barrelMat);
     barrel.position.set(cask.x, 0, cask.z);
-    barrel.castShadow = shadows; barrel.receiveShadow = true;
+    barrel.receiveShadow = true;
     caskGroup.add(barrel);
     for (const t of [.12, .34, .66, .88]) {
       const best = profile.reduce((a, b) => Math.abs(b.y - t * h) < Math.abs(a.y - t * h) ? b : a).x + .012;
@@ -614,61 +670,7 @@ export function makeHall(shadows: boolean): HallParts {
   }
   root.add(batch(caskGroup, "preserve"));
 
-  // ---------------------------------------------------------------- rainy windows (east wall + west wall high)
-  const skylines = [7,29,65].map(seed => texture(768,512,ctx=>nightOutside(ctx,seeded(seed))));
-  const rainMap = texture(384,512,ctx=>{
-    // Animate the rain alone. The buildings remain fixed behind the glass.
-    // rain streaks
-    ctx.strokeStyle = "#cfe8ff66"; ctx.lineWidth = 1.4;
-    for (let i = 0; i < 260; i++) { const x = random() * 420 - 20, y = random() * 512, l = 14 + random() * 34; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - l * .22, y + l); ctx.stroke(); }
-    ctx.strokeStyle = "#cfe8ff22"; ctx.lineWidth = 2.6;
-    for (let i = 0; i < 60; i++) { const x = random() * 420 - 20, y = random() * 512, l = 40 + random() * 60; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - l * .22, y + l); ctx.stroke(); }
-    // water beading
-    ctx.fillStyle = "#dff3ff55";
-    for (let i = 0; i < 90; i++) { ctx.beginPath(); ctx.arc(random() * 384, random() * 512, 1 + random() * 2.4, 0, TAU); ctx.fill(); }
-  });
-  rainMap.wrapS = rainMap.wrapT = T.RepeatWrapping;
-  const glass = skylines.map(map=>new T.MeshBasicMaterial({map,color:0xaccde2}));
-  let bayIndex = 0;
-  const rainLayer = new T.MeshBasicMaterial({map:rainMap, transparent:true, opacity:.25,depthWrite:false});
-  const skyGlow=new T.MeshBasicMaterial({
-    map:texture(128,128,ctx=>wash(ctx,64,64,64,64,"#69baf836")),transparent:true,
-    blending:T.AdditiveBlending,depthWrite:false,toneMapped:false,fog:false,
-  });
-  const drizzle=new T.Group();
-  function windowWall(parent: T.Group, x: number, z: number, width: number, height: number, sill: number, rotY: number) {
-    const w = new T.Group();
-    const pane = new T.Mesh(plane,glass[bayIndex++ % glass.length]);
-    pane.scale.set(width, height, 1); pane.position.set(0, 0, 0);
-    w.add(pane);
-    mesh(drizzle,plane,rainLayer,x+Math.sin(rotY)*.009,sill+height/2,z+Math.cos(rotY)*.009,width,height).rotation.y=rotY;
-    // Haze on the room side of the pane falls off beyond its wooden frame.
-    mesh(drizzle,plane,skyGlow,x+Math.sin(rotY)*.41,sill+height*.52,z+Math.cos(rotY)*.41,width*2,height*2).rotation.y=rotY;
-    const frameMat = clay(timber, .8);
-    for (const [fx, fy, fw, fh] of [[0, height / 2 + .08, width + .34, .16], [0, -height / 2 - .08, width + .34, .16], [-width / 2 - .08, 0, .16, height + .3], [width / 2 + .08, 0, .16, height + .3]] as const) {
-      const bar = new T.Mesh(cube, frameMat); bar.scale.set(fw, fh, .22); bar.position.set(fx, fy, .06); w.add(bar);
-    }
-    for (let i = 1; i < 3; i++) { const bar = new T.Mesh(cube, frameMat); bar.scale.set(.07, height, .1); bar.position.set(-width / 2 + i * width / 3, 0, .06); w.add(bar); }
-    for(const [y,h] of [[height*.23,.07],[-height*.17,.032]]) {
-      const rail = new T.Mesh(cube,frameMat);rail.position.set(0,y,.057);rail.scale.set(width,h,.09);w.add(rail);
-    }
-    for (let i=1;i<=5;i+=2){
-      const bar = new T.Mesh(cube,frameMat);bar.scale.set(.023,height,.075);
-      bar.position.set(-width/2+i*width/6,0,.047);w.add(bar);
-    }
-    const sillBar = new T.Mesh(cube, clay(oak, .7)); sillBar.scale.set(width + .6, .09, .4); sillBar.position.set(0, -height / 2 - .19, .14); w.add(sillBar);
-    w.position.set(x, sill + height / 2, z); w.rotation.y = rotY;
-    parent.add(batch(w, "preserve"));
-  }
-  const windows = new T.Group();
-  for(const z of [-8,0,8]){
-    windowWall(windows,ROOM.east-.04,z,3.78,3.43,1.38,-pi/2);
-    windowWall(windows,ROOM.west+.04,z,3.78,3.43,1.38,pi/2);
-  }
-  for(const x of [-9.8,-5.8,5.8,9.8]) windowWall(windows,x,ROOM.south-.05,3.12,3.28,1.41,pi);
-  root.add(windows,batch(drizzle,"preserve"));
-
-  // ---------------------------------------------------------------- paintings and ivy for a lived-in wall
+  // Wall art
   const art = new T.Group();
   function painting(x: number, y: number, z: number, rotY: number, w: number, h: number, paint: (ctx: Paint) => void) {
     const map = texture(192, 192 * Math.round(h / w), paint);
@@ -697,27 +699,9 @@ export function makeHall(shadows: boolean): HallParts {
   painting(2.1, 3.1, ROOM.south - .05, pi, .7, .9, portrait("#1c2230", 0x2f5c4a, "#9fd8ff44"));
   root.add(batch(art, false));
 
-  // ---------------------------------------------------------------- the bartender: a raven in a waistcoat
-  const raven = new T.Group();
-  raven.position.set(-3.12, .43, BAR.back - .64);
-  raven.rotation.y = -.12;
-  const feather = 0x1c1a24, featherHi = 0x2c2a3c;
-  const rBody = round(raven, feather, 0, 1.05, 0, .36, .8, lit, ball); rBody.scale.set(.4, .52, .36);
-  round(raven, 0x4a2230, 0, .86, .16, .33, .5, lit, ball).scale.set(.36, .36, .3);
-  block(raven, 0xd8b46a, 0, .96, .33, .05, .3, .03, lit);
-  for (const s of [-1, 1]) {
-    round(raven, featherHi, s * .36, .98, 0, .17, .62, lit, ball).scale.set(.17, .42, .26);
-    round(raven, featherHi, s * .4, .64, .05, .09, .5, lit).rotation.z = s * .08;
-    round(raven, 0x2c2622, s * .4, .36, .08, .11, .06, lit);
-  }
-  const ravenHead = new T.Group(); ravenHead.position.set(0, 1.55, .02);
-  round(ravenHead, feather, 0, 0, 0, .23, .28, lit, ball).scale.set(.24, .25, .25);
-  round(ravenHead, 0x2f2c38, 0, -.02, .22, .075, .34, lit, gem).rotation.x = 1.25;
-  for (const s of [-1, 1]) round(ravenHead, 0xf2e6c8, s * .1, .04, .17, .034, .05, bright, ball);
-  round(ravenHead, featherHi, 0, .18, -.05, .14, .2, lit, gem).rotation.x = -.4;
-  // Head and body have independent motion; only bake their rigid parts.
-  batch(raven, false).add(batch(ravenHead, false));
-  root.add(raven);
+  // ---------------------------------------------------------------- the bartender: masked steward
+  const dealer = new Dealer();
+  root.add(dealer.root);
 
   // ---------------------------------------------------------------- lights
   const hemi = new T.HemisphereLight(0x87b7e2,0x67788a,.69);
@@ -727,13 +711,11 @@ export function makeHall(shadows: boolean): HallParts {
   warm.position.set(0,4.77,0);
   warm.target.position.set(0,.2,0);
   warm.castShadow = shadows;
-  if(shadows){
-    warm.shadow.mapSize.set(2048,2048);
-    warm.shadow.bias = -.00032;
-    warm.shadow.radius=3.2;
-    warm.shadow.normalBias=.019;
-    warm.shadow.camera.near=.36; warm.shadow.camera.far=8.6;
-  }
+  warm.shadow.mapSize.set(2048,2048);
+  warm.shadow.bias = -.00032;
+  warm.shadow.radius=3.2;
+  warm.shadow.normalBias=.019;
+  warm.shadow.camera.near=.36; warm.shadow.camera.far=8.6;
   const candle=new T.PointLight(0xffbc84,4.1,5.65,1.55);
   candle.position.set(0,TABLE.top+.86,0);
   // A faint reflection only while handling glass. No light fixture above the cabinet.
@@ -751,22 +733,50 @@ export function makeHall(shadows: boolean): HallParts {
   dust.setAttribute("position",new T.BufferAttribute(positions,3));
   const motes=new T.Points(dust,new T.PointsMaterial({size:.016,map:haloMap,color:0xffe7ac,transparent:true,opacity:.36,depthWrite:false,blending:T.AdditiveBlending}));
   root.add(motes);
-  return { root, sky, counter,
-    update(now,dt,mixing) {
+  let power = 1;
+  return { root, sky, counter, dealer,
+    setQuality(size, anisotropy, low) {
+      winter.setSnowBudget(low);
+      // Release the old depth target before a preset change. The light, hall
+      // and moving objects stay alive while the player is looking around.
+      const shadow = warm.shadow;
+      if (size !== shadow.mapSize.x) {
+        shadow.map?.dispose();
+        shadow.map = null;
+        if (size > 0) shadow.mapSize.setScalar(size);
+      }
+      warm.castShadow = size > 0;
+      underTable.visible = !warm.castShadow;
+      shadow.radius = Math.max(1.5, 3.2 * size / 2048);
+      shadow.normalBias = size < 2048 ? .025 : .014;
+      for (const map of obliqueMaps) {
+        if (map.anisotropy === anisotropy) continue;
+        map.anisotropy = anisotropy;
+        map.needsUpdate = true;
+      }
+    },
+    update(now,dt,mixing,active) {
       const t=now*.001;
-      bounce.intensity+=((mixing?7.3:0)-bounce.intensity)*(1-Math.exp(-7*dt));
+      winter.update(t,dt,active);
+      decor.update(t,dt,active);
+      power += (Number(active(MAIN_SWITCH.id)) - power) * (1 - Math.exp(-12 * dt));
+      warm.intensity = 45 * power;
+      hemi.intensity = .4 + .29 * power;
+      pendantGlow.material.opacity = .33 * power;
+      diffuser.color.setScalar(.022 + power * .978);
+      lampPower.value = power;
+      shaft.visible = motes.visible = power > .003;
+      motes.material.opacity = power * .36;
+      bounce.intensity+=((mixing?8.6:0)-bounce.intensity)*(1-Math.exp(-7*dt));
+      panel.emissiveIntensity=.08+.069*bounce.intensity;
       candle.intensity=4.03+.22*Math.sin(7*t)+.11*Math.cos(11*t);
       tips.forEach((tip,i)=>{
         tip.rotation.z=.09*Math.sin(t*6.7+i*2)+.071*Math.cos(t*10.1+i);
         tip.scale.y=.88+.12*Math.cos(t*7.3+i*2)+.04*Math.sin(t*17+i);
       });
-      flames.forEach((f,i)=>f.material.opacity=.55+.105*Math.cos(t*6.5+i*2));
+      flames.forEach((f,i)=>f.material.opacity=.385+.074*Math.cos(t*6.5+i*2));
       motes.rotation.y=t*.038;
       motes.position.y=.052*Math.sin(t*.9);
-      rainMap.offset.y+=dt*.13;
-      rainMap.offset.x+=dt*.011;
-      ravenHead.rotation.y=Math.sin(t*.45)*.28+Math.sin(t*.13)*.18;
-      raven.position.y=.43+Math.sin(t*1.1)*.012;
     },
   };
 }
@@ -774,6 +784,27 @@ export function makeHall(shadows: boolean): HallParts {
 function makeChairGeometry(clay: (c: number, r?: number, m?: number) => T.MeshStandardMaterial, cube: T.BufferGeometry, cylinder: T.BufferGeometry, ball: T.BufferGeometry) {
   const chair = new T.Group();
   const walnut = clay(0x49322b, .7), dark = clay(0x36292c, .75), red = clay(0x612836, .85), brass = clay(0xba9860, .38, .5);
+  // A single hide texture is shared by the chair prototype and its clones.
+  const hide = texture(256,256,ctx=>{
+    const rng=seeded(867);
+    ctx.fillStyle="#491f29"; ctx.fillRect(0,0,256,256);
+    wash(ctx,118,90,160,150,"#a24b53d0");
+    for (let i=0;i<4600;i++) {
+      ctx.fillStyle=rng()>.5 ? "#180e173a" : "#eba29623";
+      ctx.fillRect(rng()*256,rng()*256,1+rng()*1.3,.8);
+    }
+    for (let x=-256;x<512;x+=64) {
+      for(const slope of [-1,1]) {
+        ctx.lineWidth=3;
+        ctx.strokeStyle="#210d19a6";ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x+256*slope,256);ctx.stroke();
+        ctx.lineWidth=1.2;
+        ctx.strokeStyle="#e89a7f50";ctx.beginPath();ctx.moveTo(x+2,0);ctx.lineTo(x+256*slope+2,256);ctx.stroke();
+      }
+    }
+    for(let y=32;y<256;y+=32)for(let x=y%64;x<256;x+=64)wash(ctx,x,y,9,9,"#210b12cb");
+    ctx.setLineDash([3,3]);ctx.strokeStyle="#f1c28e84";ctx.strokeRect(15,15,226,226);
+  });
+  const leather = new T.MeshStandardMaterial({map:hide, roughness:.58, bumpMap:hide, bumpScale:.008});
   const add = (shape: T.BufferGeometry, mat: T.Material, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
     const m = new T.Mesh(shape, mat); m.position.set(x, y, z); m.scale.set(sx, sy, sz); chair.add(m); return m;
   };
@@ -792,10 +823,10 @@ function makeChairGeometry(clay: (c: number, r?: number, m?: number) => T.MeshSt
     add(ball, brass, side * .44, 1.5, -.38, .07, .07, .07);
   }
   add(cube, dark, 0, .43, 0, 1.0, .14, .86);
-  add(cushion, red, 0, .512, .02, 1, 1, 1);
+  add(cushion, leather, 0, .512, .02, 1, 1, 1);
   add(cube, walnut, 0, .98, -.4, .88, .82, .1);
-  add(backrest, red, 0, .99, -.31, 1,1,1);
+  add(backrest, leather, 0, .99, -.31, 1,1,1);
   add(cube, red, 0, 1.44, -.38, .16, .16, .15).rotation.z = pi / 4;
   add(cube, brass, 0, 1.44, -.38, .2, .2, .07).rotation.z = pi / 4;
-  return batch(chair, false);
+  return batch(chair);
 }

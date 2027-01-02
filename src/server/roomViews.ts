@@ -34,8 +34,10 @@ export function publicRoomState(room: RoomInternal): PublicRoomState {
       phase: room.phase,
       players: room.players.map((player) => ({
         id: player.id,
+        ...(player.record ? { record: { ...player.record } } : {}),
         name: player.name,
         avatar: player.avatar,
+        ...(player.isAI ? { isAI: true } : {}),
         isHost: player.isHost,
         connected: player.connected,
         position: player.position,
@@ -88,7 +90,10 @@ export function privatePlayerState(room: RoomInternal, player: PlayerInternal): 
     const night = table ? privateNight(room, player.id) : null;
     const kin = room.night?.kin ?? room.kin;
     // During the night itself, a "notes" card only carries what the night has already shown this player.
+    // NPCs always attend their own call. Reconstruct only that seat's memory
+    // after dawn (also after a restore), never another player's night sight.
     const remember = !table || night?.raised || room.phase === "result" ||
+      (player.isAI && room.phase !== "reveal" && room.phase !== "lobby") ||
       (room.house?.includes("notes") && notesRevealed(room, player.id));
     const armed = !!room.gun && room.gun.holder === player.id;
     const canDraw = table && !room.recovery && role === "assassin" && !room.gun && player.connected && !!room.house?.includes("quickDraw") &&

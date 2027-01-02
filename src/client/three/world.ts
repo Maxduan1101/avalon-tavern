@@ -1,18 +1,33 @@
 import * as T from "three";
-import { FACTION_NAMES, type PlayerPublic, type PrivatePlayerState, type PublicRoomState } from "../../shared/game";
-import { AVATARS, type Avatar, type TableGesture } from "../../shared/tavern";
-import { ROOM, SPOTS, TABLE, mustSit, near, seatSpot, settle, toWorld } from "../../shared/floorPlan";
+import { type PlayerPublic, type PrivatePlayerState, type PublicRoomState } from "../../shared/game";
+import { avatarForSeat, type Avatar, type TableGesture } from "../../shared/tavern";
+import { DEFAULT_FIXTURES, FIXTURES, nearestFixture, canReachFixture, type Fixture } from "../../shared/fixtures";
+import { BAR, ROOM, SPOTS, TABLE, mustSit, near, seatSpot, settle, toWorld } from "../../shared/floorPlan";
 import { WALK_SPEED, HOP_MS, JUMP_HEIGHT, underfoot } from "../../shared/parkour";
-import { brew, MEASURES, POURS, SIPS } from "../../shared/drinks";
+import { blend, briskMs, strideFactor, MEASURES, POURS, SIPS } from "../../shared/drinks";
 import { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS, type CupState, type SceneEcho, type SceneOp } from "../../shared/saloon";
 import type { Flame } from "../../shared/night";
 import type { TavernAction, TavernSound } from "../tavernSound";
 import type { TavernMotion } from "../tavernMotion";
 import { Actor, costume, type TablePose } from "./actor";
 import { disposeAssets } from "./batch";
+import { IdentityCard, cardBack } from "./identityCard";
+import { dealDuration, dealLandingMs, shuffleMs, type DealRound } from "./dealer";
+import { PartyPieces } from "./party";
+import { LIGHTS_MS, SEAL_MS, spreadAt, turnAt, TURN_MS, revealedAt } from "../../shared/dealClock";
+import { phaseAge, reversedHand } from "../hand";
+import { VoteLamps } from "./lamps";
+import { Showdown } from "./showdown";
+import { Ballots } from "./ballots";
+import { TableBoard } from "./board";
 import { Die } from "./die";
+import { PiggyBank } from "./piggyBank";
 import { nightReflections } from "./moonlight";
-import { tumbler } from "./cellar";
+import { display, renderRatio, shadowSize, type Display } from "../display";
+import { garnish, tumbler } from "./cellar";
+import { openLedger } from "./ledger";
+import { GlassTray, glassName } from "./serving";
+import { reachAt } from "../../shared/glassSpot";
 import { View } from "./camera";
 import { makeHall, type HallParts } from "./room";
 import "./world.css";
@@ -23,6 +38,9 @@ const point = new T.Vector3();
 
 /** Wires the world's interactions to the socket layer. */
 export interface WorldHooks {
+  reading(open: boolean): void;
+  finish(): void;
+  choose(playerId: string): void;
   act(action: "peek" | "bow" | "rise" | "lower"): void;
   scene(op: SceneOp): void;
   draw(): void;
@@ -31,6 +49,8 @@ export interface WorldHooks {
 }
 
 export interface BindInput {
+  selected?: readonly string[];
+  questIndex?: number;
   host: HTMLElement;
   stage: HTMLElement | null;
   me: string;
@@ -54,15 +74,23 @@ type Guest = {
   x: number;
   z: number;
   y: number;
-  card: T.Group;
-  cardFace: T.MeshStandardMaterial;
+  card: IdentityCard;
+  examinedAt?: number;
 };
 
 const FLAME_HEX: Record<Flame, number> = { red: 0xd8452f, blue: 0x4b9fe0, gold: 0xe9b949 };
-const LIFT_MS = 340;
+const LIFT_MS = 760;
+const actions: Record<Fixture["kind"], [string,string]> = {
+  window:["推开窗","关窗"], main:["开大灯","关大灯"], lantern:["点亮桌灯","熄灭桌灯"], door:["推开门","关门"],
+};
+// A tap on the physical bar can start the walk. Nothing floats over the view.
+const barBounds = new T.Box3(new T.Vector3(BAR.west,0,BAR.back),new T.Vector3(BAR.east,BAR.top,BAR.front));
+const cabinetBounds = new T.Box3(new T.Vector3(BAR.west,1.32,ROOM.north),new T.Vector3(BAR.east,5.3,ROOM.north+1.2));
 
 /** Everything the world draws for one player's glass, and the little show after a sip. */
+type BarTarget = {kind:"book";page:number} | {kind:"glass"} | {kind:"bottle";slot:number};
 type Glass = {
+  decorate:ReturnType<typeof garnish>;
   root: T.Group;
   liquid: T.Mesh;
   mesh: T.MeshStandardMaterial;
@@ -77,6 +105,7 @@ export class World {
   private shade: T.Mesh;
   private wardrobe = new Map<Avatar, ReturnType<typeof costume>>();
   private guests = new Map<string, Guest>();
+  private trophies?: PiggyBank;
   private chairs: T.Group[] = [];
   private view: View;
   private me = "";
@@ -87,6 +116,9 @@ export class World {
   private sampleFrames = 0;
   private sampleDuration = 0;
   private maxRatio = 1;
+  private maxEdge: number;
+  private dpr = 0;
+  private applied?: Display;
   private width = 0;
   private height = 0;
   private reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -97,6 +129,13 @@ export class World {
   private center?: HTMLElement;
   private seats: HTMLElement[] = [];
   private previousPhase = "";
+  private readonly party = new PartyPieces();
+  private readonly ballots = new Ballots();
+  private readonly lamps = new VoteLamps();
+  private readonly showdown = new Showdown();
+  private lightsFor = 0;
+  private collection?: DealRound;
+  private delivery?: DealRound;
 
   // Ritual, revolver and props
   private flames = new Map<string, T.Mesh>();
@@ -109,16 +148,23 @@ export class World {
   private shownResult = "";
   private crosshair?: HTMLElement;
   private prompt?: HTMLElement;
-  private cups: Record<string, CupState> = {};
+  private tray=new GlassTray(this.scene);
+  private cups: Partial<Record<string, CupState>> = {};
   private sceneSnapshot?: PublicRoomState["scene"];
   private byBar = false;
   private headingToBar = false;
-  private barButton?: HTMLButtonElement;
+  private fixtures = new Set(DEFAULT_FIXTURES);
+  private active = (id:number) => this.fixtures.has(id);
+  private nearby?: Fixture;
   private putButton?: HTMLButtonElement;
   private mixedRecipe?: number[];
   private mixedColor = 0xffffff;
   private disc: T.Mesh;
-  private restSpot = new Map<Guest, T.Vector3>();
+  private readonly board = new TableBoard();
+  private readonly back = cardBack();
+  private dealStart = -Infinity;
+  private lastDealFrame = Infinity;
+  private lean = 0;
   private stageRect?: DOMRect;
   hooks?: WorldHooks;
 
@@ -127,26 +173,25 @@ export class World {
     if (!context) throw Error("WebGL2 unavailable");
     this.gpu = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: true });
     canvas.addEventListener("webglcontextlost", () => { if (!this.disposed) this.fallback(); });
-    const shadows = !this.coarse && !this.reduced;
-    this.gpu.shadowMap.enabled = shadows;
+    this.maxEdge = Math.min(this.gpu.capabilities.maxTextureSize, context.getParameter(context.MAX_RENDERBUFFER_SIZE));
     this.gpu.shadowMap.type = T.PCFShadowMap;
     this.gpu.outputColorSpace = T.SRGBColorSpace;
     this.gpu.toneMapping = T.ACESFilmicToneMapping;
-    this.gpu.toneMappingExposure = 1.04;
     if (context.getExtension("EXT_color_buffer_float") || context.getExtension("EXT_color_buffer_half_float")) {
       this.scene.environment = nightReflections();
       this.scene.environmentIntensity = .45;
     }
     this.scene.background = new T.Color(0x0b1825);
     this.scene.fog = new T.FogExp2(0x172f43, .038);
-    this.hall = makeHall(shadows);
+    this.hall = makeHall(shadowSize(display, this.coarse) > 0);
     this.scene.add(this.hall.root);
     this.shade = contactShade();
     this.disc = this.makeFloorMarker();
     this.gun = this.makeGun();
-    this.scene.add(this.gun, this.disc);
+    this.scene.add(this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
     this.gun.visible = false;
     this.view = new View();
+    this.view.onTap=(x,y)=>this.tap(x,y);
     this.view.onFloor = (x, z) => {
       if (this.view.roomView) this.view.setMode("seat");
       this.walkTo(x, z);
@@ -184,27 +229,11 @@ export class World {
     return mesh;
   }
 
-  private mkCard() {
-    const root = new T.Group();
-    const back = new T.MeshBasicMaterial({ color: 0x6e1f2a });
-    const face = new T.MeshStandardMaterial({ color: 0xead9b4, roughness: .75, emissive: 0x3a2a12, emissiveIntensity: .18 });
-    const plane = new T.PlaneGeometry(.5, .72);
-    const front = new T.Mesh(plane, face); front.position.z = .002;
-    const rear = new T.Mesh(plane, back); rear.rotation.y = pi;
-    root.add(front, rear);
-    // A gilded diamond on the back so the card reads as an object, not a sprite.
-    const rim = new T.Mesh(new T.RingGeometry(.3, .34, 4), new T.MeshBasicMaterial({ color: 0xc99b4e }));
-    rim.rotation.z = pi / 4; rim.position.z = .003; rear.add(rim);
-    const pip = new T.Mesh(new T.CircleGeometry(.06, 16), new T.MeshBasicMaterial({ color: 0xc99b4e }));
-    pip.position.z = .004; rear.add(pip);
-    return { root, face };
-  }
-
   private makeGlass(): Glass {
     const { root, liquid, mesh } = tumbler();
     root.visible = false;
     this.scene.add(root);
-    return { root, liquid, mesh, sippedAt: -Infinity };
+    return { root, liquid, mesh, decorate:garnish(root), sippedAt: -Infinity };
   }
 
   private glassOf(id: string): Glass {
@@ -217,6 +246,34 @@ export class World {
   echo(echo: SceneEcho) {
     const now = performance.now();
     const mixing = echo.playerId === this.me && this.view.mode === "mix";
+    if (echo.k === "fixture") {
+      const f = FIXTURES[echo.id];
+      if (!f || this.active(f.id) === echo.on) return;
+      if (echo.on) this.fixtures.add(f.id);
+      else this.fixtures.delete(f.id);
+      const pos = this.motionRef.localPose ?? this.guests.get(this.me);
+      const dist = pos ? Math.hypot(pos.x-f.x,pos.z-f.z) : 0;
+      point.set(f.x,f.sill+f.height/2,f.z).project(this.view.camera);
+      const opening = f.kind === "window" || f.kind === "door";
+      if (opening && echo.on && echo.playerId === this.me && dist <= f.reach) this.view.lookOutside(f);
+      this.sound.play(opening ? echo.on ? "open" : "close" : "switch", {
+        pan: point.x, gain: 1/(1+.04*dist*dist), speed: f.kind === "door" ? 0 : 1,
+      });
+      return;
+    }
+    if(echo.k==="place" || echo.k==="collect"){
+      if (echo.k==="place") {
+        this.tray.place(echo.glass);
+        delete this.cups[echo.playerId];
+      } else {
+        this.tray.take(echo.id);
+        this.cups[echo.playerId]=echo.cup;
+      }
+      const glass=this.glasses.get(echo.playerId);
+      if(glass)glass.sippedAt=-Infinity;
+      if(echo.playerId===this.me)this.sound.play("clink");
+      return;
+    }
     if (echo.k === "cup") {
       const last = echo.cup?.mix.at(-1);
       if (mixing && last !== undefined) this.startPour(last, now);
@@ -224,6 +281,8 @@ export class World {
       else delete this.cups[echo.playerId];
       const glass = this.glasses.get(echo.playerId);
       if (glass) glass.sippedAt = -Infinity;
+      if (mixing && this.lifting && echo.cup && !echo.cup.mix.length) this.leaveBar();
+      if (mixing) this.lifting=false;
       return;
     }
     if (echo.k === "pour") {
@@ -233,21 +292,14 @@ export class World {
       return;
     }
     if (echo.k === "sip") {
+      const seal=this.cups[echo.playerId]?.seal;
       if (!echo.left) delete this.cups[echo.playerId];
-      else this.cups[echo.playerId] = { mix: echo.mix ?? this.cups[echo.playerId]?.mix ?? [], left: echo.left };
+      else this.cups[echo.playerId] = {mix:echo.mix,left:echo.left,seal};
       const glass = this.glassOf(echo.playerId);
       glass.sippedAt = now;
-      if (echo.playerId === this.me) {
-        const kind = echo.kick;
-        const lines: Record<string, string> = {
-          glow: "杯底亮了一下。", smoke: "一股烟从杯口冒出来。", bubbles: "气泡从鼻尖往上冒。", blush: "脸有点热。",
-          hiccup: "嗝——", sparkle: "眼前金星乱转。", frost: "牙根一凉。", flame: "喉咙里像吞了团火。",
-          sober: "突然清醒得像没喝过。", none: "……还行。",
-        };
-        if (echo.left === 0) {
-          const drink = brew(echo.mix ?? []);
-          this.hooks?.toast(`${drink.named ? `「${drink.name}」` : "这杯"}喝完了。${lines[kind] ?? ""}`);
-        }
+      if (echo.playerId===this.me) {
+        this.motionRef.boost(strideFactor(seal?.grade??1),briskMs);
+        this.sound.play("clink",{gain:.6});
       }
       this.spawnKick(echo.playerId, echo.color, echo.kick, now);
       return;
@@ -297,6 +349,7 @@ export class World {
     if (this.host === host) return;
     this.host = this.stage = host;
     if (!this.chairs.length) this.buildChairs(7);
+    this.board.root.visible = this.party.root.visible = this.ballots.root.visible = this.lamps.root.visible = this.showdown.root.visible = false;
     host.replaceChildren(this.gpu.domElement);
     let startX = 0, startAngle = 0;
     host.onpointerdown = event => {
@@ -322,12 +375,16 @@ export class World {
     // A local rerender can reuse an older public frame after a lighter scene event.
     if (data.state && data.state.scene !== this.sceneSnapshot) {
       this.sceneSnapshot = data.state.scene;
+      this.fixtures = new Set(data.state.scene?.fixtures ?? DEFAULT_FIXTURES);
       this.cups = { ...data.state.scene?.cups };
+      this.tray.sync(data.state.scene?.placed);
     }
     if (!element || !element.offsetWidth) {
       room.removeAttribute("data-world");
-      this.cancelHold();
-      this.mixPress = undefined;
+      this.hideCard();
+      this.ledger?.close();
+      this.placing=false;this.errand=undefined;
+      this.sound.stopWind();
       this.stage = undefined;
       this.view.dispose();
       return;
@@ -336,7 +393,8 @@ export class World {
     this.center = element.querySelector<HTMLElement>(".inn-center") ?? undefined;
     if (host.firstChild !== this.gpu.domElement) host.replaceChildren(this.gpu.domElement);
     this.seats = Array.from(element.querySelectorAll<HTMLElement>(".inn-seat"));
-    if (!this.prompt || !element.contains(this.prompt)) {
+    const tools = element.parentElement?.querySelector(".inn-interact") ?? element;
+    if (!this.prompt || !tools.contains(this.prompt)) {
       this.prompt = document.createElement("button");
       this.prompt.className = "inn-use";
       this.prompt.setAttribute("type", "button");
@@ -344,7 +402,7 @@ export class World {
         if (this.view.mode === "aim") this.fire();
         else this.use();
       });
-      element.appendChild(this.prompt);
+      tools.appendChild(this.prompt);
     }
     if (!this.crosshair || !element.contains(this.crosshair)) {
       this.crosshair = document.createElement("div");
@@ -356,11 +414,20 @@ export class World {
     const count = this.seats.length || roster.length;
     if (this.chairs.length !== count) this.buildChairs(count);
     this.syncGuests(roster, count);
+    const track = room.querySelector(".quest-track");
+    const selectedQuest = track ? Array.from(track.children).findIndex(el => el.hasAttribute("aria-current")) : -1;
+    const quest = data.questIndex ?? (selectedQuest < 0 ? undefined : selectedQuest);
+    this.board.sync(data.state, myId, [], quest);
+    this.party.sync(data.state, myId, data.selected ?? [], quest);
+    this.lamps.sync(data.state, data.priv, myId);
+    const reversed = data.state?.phase === "mission" && reversedHand(data.state.phaseId,myId);
+    this.ballots.sync(data.state, data.priv, myId, reversed);
+    this.view.drafting = data.state?.phase === "team" && !!data.priv?.canPropose;
     this.view.setSeat(Math.max(0, roster.findIndex(player => player.id === myId)), count);
     this.view.bind(element);
-    this.barButton = element.querySelector<HTMLButtonElement>("[data-bar]") ?? undefined;
-    if (this.barButton) this.barButton.onclick = () => this.goToBar();
-    this.putButton = element.querySelector<HTMLButtonElement>("[data-put]") ?? undefined;
+    const leave = tools.querySelector<HTMLButtonElement>("[data-leave-counter]");
+    if (leave) leave.onclick = () => this.leaveBar();
+    this.putButton = tools.querySelector<HTMLButtonElement>("[data-put]") ?? undefined;
     if (this.putButton) this.putButton.onclick = () => this.putGlass();
     if (this.motionRef.world !== this.view) this.motionRef.world = this.view;
     this.motionRef.onSelf = () => this.followSelf();
@@ -368,16 +435,39 @@ export class World {
     const phase = data.state?.phase ?? "";
     if (phase === "result" && this.previousPhase !== "assassin" && data.state) this.shownResult = data.state.phaseId;
     if (phase !== this.previousPhase) {
+      // A new observer or a player reconnecting mid-hand joins the current table.
+      // No private submission ever changes the order in which the host visits seats.
+      const animate = !!this.previousPhase && !this.reduced && !data.state?.recovery;
+      const seats = (team?: readonly string[]) => roster.flatMap((p,i) => !team || team.includes(p.id) ? [i] : []);
+      const opening = data.state?.night?.step === "peek" && !data.state.night.done.includes(myId);
+      const last = data.state?.history.at(-1);
+      this.lightsFor = (phase === "mission" || phase === "proposalResult") && last?.type === "vote" && !last.forced ? LIGHTS_MS : 0;
+      this.collection = phase === "missionResult" && last?.cards?.length
+        ? { seats: seats(last.team), collect: true } : undefined;
+      this.delivery = phase === "mission" ? { seats: seats(data.state?.proposal ?? []) } : undefined;
+      const timed = !!(this.collection || this.delivery || this.lightsFor);
+      const age = timed && data.state ? phaseAge(data.state) : 0;
+      this.dealStart = (animate && opening || timed && !data.state?.recovery) && !this.reduced
+        ? performance.now() - age : -Infinity;
+      this.lastDealFrame = age;
+      if (phase === "vote") this.sound.play("switch", {gain:.48});
+      if (this.lightsFor && age < 250) this.sound.play("switch", {gain:.84});
       this.previousPhase = phase;
+      this.lean = 0;
+      for (const g of this.guests.values()) g.examinedAt = undefined;
       // Back to your own chair at the start of a round and when it ends, so the card is flipped at the seat.
-      this.cancelHold();
-      this.mixPress = undefined;
+      this.closeCard();
+      this.ledger?.close();
+      this.placing=false;this.errand=undefined;
       if (phase !== "result") this.shot = undefined;
       if (phase === "lobby" || phase === "reveal" || phase === "result" || (data.state && mustSit(data.state.phase))) {
         this.view.setMode("seat");
         this.view.reset();
       }
-      if (phase === "team" && data.priv?.canPropose && !this.motionRef.roaming) this.view.raise(true);
+      if (!this.motionRef.roaming) {
+        if (phase === "team" && data.priv?.canPropose) this.view.raise(true);
+        if (phase === "vote" || phase === "mission") this.view.reset();
+      }
       if (data.state && mustSit(data.state.phase)) this.headingToBar = false;
     }
     this.applyPhase();
@@ -402,43 +492,46 @@ export class World {
   }
 
   private syncGuests(players: PlayerPublic[], count: number) {
+    if (!this.trophies && players.some(player => player.record)) {
+      this.trophies = new PiggyBank();
+      this.scene.add(this.trophies.root);
+    }
     for (const [id, guest] of this.guests) {
       const player = players.find(p => p.id === id);
-      const avatar = player?.avatar ?? AVATARS[(player?.position ?? 0) % AVATARS.length];
+      const avatar = player?.avatar ?? avatarForSeat(player?.position ?? 0);
       if (!player || avatar !== guest.avatar) this.removeGuest(id, guest);
     }
     players.forEach((player, i) => {
       const spot = seatSpot(i, count || players.length);
       let guest = this.guests.get(player.id);
       if (!guest) {
-        const avatar = player.avatar ?? AVATARS[player.position % AVATARS.length];
+        const avatar = player.avatar ?? avatarForSeat(player.position);
         if (!this.wardrobe.has(avatar)) this.wardrobe.set(avatar, costume(avatar));
-        const actor = new Actor(this.wardrobe.get(avatar)!);
-        const card = this.mkCard();
+        const actor = new Actor(this.wardrobe.get(avatar)!,true);
+        const card = new IdentityCard(this.back);
         guest = {
           actor, avatar, shadow: this.shade.clone(), die: new Die(),
           angle: spot.angle, yaw: -spot.angle, seated: true, step: 0, lift: 0, speed: 0,
-          x: spot.x, z: spot.z, y: 0, card: card.root, cardFace: card.face,
+          x: spot.x, z: spot.z, y: 0, card,
         };
-        actor.root.traverse(node => { if (node instanceof T.Mesh) node.castShadow = !this.coarse && !this.reduced; });
+        actor.root.traverse(node => { if (node instanceof T.Mesh) node.castShadow = true; });
         this.guests.set(player.id, guest);
         this.scene.add(actor.root, guest.shadow, guest.die.root);
-        card.root.rotation.set(pi / 2, 0, spot.angle);
         this.scene.add(card.root);
       }
+      guest.actor.fitSeat(count);
       guest.angle = spot.angle;
-      guest.card.position.set(spot.x * .44, TABLE.top + .014, spot.z * .44);
-      if (!this.restSpot.has(guest)) this.restSpot.set(guest, new T.Vector3());
-      this.restSpot.get(guest)!.copy(guest.card.position);
+      guest.card.seat(spot.angle);
+      if (player.id !== this.me || !this.priv?.role || this.priv.playerId !== this.me || this.state?.recovery) guest.card.conceal();
     });
   }
 
   private removeGuest(id: string, guest: Guest) {
-    this.scene.remove(guest.actor.root, guest.shadow, guest.die.root, guest.card);
+    this.scene.remove(guest.actor.root, guest.shadow, guest.die.root, guest.card.root);
     guest.actor.dispose();
-    this.restSpot.delete(guest);
+    guest.card.detachBack();
     const glass = this.glasses.get(id), flame = this.flames.get(id);
-    disposeAssets(guest.die.root, guest.card, ...glass ? [glass.root] : [], ...flame ? [flame] : []);
+    disposeAssets(guest.die.root, guest.card.root, ...glass ? [glass.root] : [], ...flame ? [flame] : []);
     this.glasses.get(id)?.root.removeFromParent();
     this.glasses.delete(id);
     this.flames.get(id)?.removeFromParent();
@@ -480,8 +573,8 @@ export class World {
       (mesh.material as T.MeshBasicMaterial).color.setHex(FLAME_HEX[flame]);
       const guest = this.guests.get(id);
       if (guest) {
-        const r = Math.hypot(guest.x, guest.z) || 1;
-        mesh.position.set(guest.x * (1 - .42 / r), TABLE.top + .34, guest.z * (1 - .42 / r));
+        const r = TABLE.radius - .53;
+        mesh.position.set(r * Math.sin(guest.angle), TABLE.top + .34, -r * Math.cos(guest.angle));
       }
       mesh.visible = true;
     }
@@ -492,12 +585,16 @@ export class World {
     if (!night) { for (const g of this.guests.values()) g.actor.manner(); return; }
     for (const [id, guest] of this.guests) {
       let style: TablePose | undefined;
-      if (night.step === "peek") style = id === this.me ? (night.done.includes(id) ? "card" : undefined) : "card";
+      if (night.step === "peek") {
+        if (night.done.includes(id)) guest.examinedAt ??= performance.now();
+        // Acting on a card only begins once it has reached that seat.
+        continue;
+      }
       else if (night.step === "bow") style = night.done.includes(id) ? "bow" : undefined;
       else if (night.step !== "dawn") {
         if (night.looking && priv?.night?.flame && this.flames.has(id)) style = "raise";
         else if (night.step === "together") style = night.done.includes(id) ? "raise" : "bow";
-        else if (id === this.me) style = priv?.night?.raised ? "raise" : priv?.night?.called ? "bow" : "bow";
+        else if (id === this.me) style = priv?.night?.raised ? "raise" : "bow";
         else style = "bow";
       }
       guest.actor.manner(style);
@@ -548,6 +645,7 @@ export class World {
   private walkTo(x: number, z: number) {
     if (!this.motionRef || this.state?.phase && mustSit(this.state.phase)) return;
     this.headingToBar = false;
+    this.errand=undefined;
     this.motionRef.roamTo(x, z);
     this.disc.visible = true;
     const spot = settle(x, z);
@@ -587,14 +685,11 @@ export class World {
   private keys = new AbortController();
   private bindKeys() {
     const signal = this.keys.signal;
-    window.addEventListener("blur", () => this.cancelHold(), { signal });
-    document.addEventListener("visibilitychange", () => { if (document.hidden) this.cancelHold(); }, { signal });
-    window.addEventListener("pointercancel", e => { if (e.pointerId === this.heldPointer) this.cancelHold(); this.mixPress = undefined; }, { signal });
+    window.addEventListener("blur", () => this.hideCard(), { signal });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) this.hideCard(); }, { signal });
 
-    window.addEventListener("keydown", event => this.onKey(event, true), { signal, capture: true });
-    window.addEventListener("keyup", event => this.onKey(event, false), { signal });
+    window.addEventListener("keydown", event => this.onKey(event), { signal, capture: true });
     window.addEventListener("pointerdown", event => this.onPointer(event), { signal, capture: true });
-    window.addEventListener("pointerup", event => this.onPointerUp(event), { signal, capture: true });
     window.addEventListener("pointermove", event => {
       if (this.disposed || !this.stage?.isConnected) return;
       this.pointer = { x: event.clientX, y: event.clientY };
@@ -605,26 +700,27 @@ export class World {
     return target instanceof Element && !!target.closest("input,textarea,select,[contenteditable=true]");
   }
 
-  private onKey(event: KeyboardEvent, down: boolean) {
-    if (!down) {
-      if (event.code === "Space" && this.heldPointer === undefined) this.cardHeld = false;
-      return;
-    }
+  private onKey(event: KeyboardEvent) {
     if (this.disposed || !this.stage?.isConnected || this.typing(event.target) ||
-        event.altKey || event.metaKey || event.ctrlKey || event.isComposing || document.querySelector(".modal-overlay,.game-result-overlay")) return;
+        event.altKey || event.metaKey || event.ctrlKey || event.isComposing || document.querySelector("dialog[open],.modal-overlay,.game-result-overlay")) return;
     const mode = this.view.mode;
+    if (this.ledger?.open)return;
     const key = event.code;
+    if (key === "Escape" && this.cardOpen) { this.hooks?.finish(); event.preventDefault(); return; }
+    if (this.view.lookout && key === "Escape") { this.view.lookOutside(); event.preventDefault(); return; }
+    if(this.placing && key==="Escape"){this.placing=false;event.preventDefault();return;}
     if (mode === "mix" && key === "Escape") {
       this.leaveBar();
       event.preventDefault();
       return;
     }
-    if (mode === "mix" && /^Digit[1-6]$/.test(key)) {
-      if (!this.hall.counter.busy && !this.cups[this.me]?.left) this.pickBottle(Number(key.at(-1)) - 1);
-      event.preventDefault();
-      return;
+    if (mode==="mix" && key.startsWith("Arrow")) {
+      if (key==="ArrowUp" || key==="ArrowDown") this.view.mixPitch=clamp(this.view.mixPitch+(key==="ArrowUp"?.32:-.32),-.78,2.68);
+      else this.view.mixTurn=clamp(this.view.mixTurn+(key==="ArrowLeft"?-.31:.31),-7.2,4.2);
+      this.pointer=undefined;
+      event.preventDefault();return;
     }
-    if (key === "KeyF" && mode !== "mix") {
+    if (key === "KeyF" && mode !== "mix" && !this.view.dealing && !this.view.peek) {
       if (!event.repeat) this.view.raise(!this.view.raised);
       return;
     }
@@ -648,90 +744,61 @@ export class World {
     } else if (night) {
       if (!event.repeat && !night.paused) {
         const priv = this.priv?.night;
-        if (night.step === "peek") this.holdCard();
+        if (night.step === "peek") this.revealCard();
         else if (night.step === "bow" && !night.done.includes(this.me)) this.hooks?.act("bow");
         else if (priv?.raised) this.hooks?.act("lower");
         else if (priv?.called && !night.looking && night.step !== "dawn") this.hooks?.act("rise");
       }
     } else if (this.cardTarget()) {
-      if (!event.repeat) this.holdCard();
+      if (!event.repeat) this.revealCard();
     } else return;
     event.preventDefault();
   }
 
-  private cardHeld = false;
+  private cardOpen = false;
   private cardSince = 0;
-  private showUntil = 0;
-  private peekSent = false;
-  private heldPointer?: number;
-  private cancelHold() {
-    this.cardHeld = false;
-    this.peekSent = false;
-    this.showUntil = 0;
-    this.heldPointer = undefined;
+  private hideCard() {
+    this.closeCard();
+    this.lean = this.view.peek = 0;
   }
-  private holdCard(pointerId?: number) {
-    if (!this.cardTarget()) return;
-    this.cardHeld = true;
-    this.heldPointer = pointerId;
-    this.cardSince = performance.now();
-    this.peekSent = false;
+
+  closeCard() {
+    if (!this.cardOpen) return;
+    this.cardOpen = false;
+    this.hooks?.reading(false);
   }
-  // Use the existing turn animation for a tap on the panel as well as a held card.
+
   revealCard() {
-    if (!this.priv?.role || !this.state?.night || this.state.recovery || this.motionRef.roaming) return;
-    this.view.reset();
-    this.cardSince = performance.now();
-    this.showUntil = this.cardSince + 2500;
-    this.peekSent = true;
+    if (!this.stage?.isConnected || this.view.dealing || !this.priv?.role || this.priv.playerId !== this.me || this.state?.recovery || this.motionRef.roaming) return false;
+    if (this.view.mode === "overview") this.view.reset();
+    if (!this.cardTarget()) return false;
+    if (this.cardOpen) this.hooks?.finish();
+    else {
+      this.cardSince = performance.now();
+      this.cardOpen = true;
+      this.hooks?.reading(true);
+    }
+    return true;
   }
 
   private onPointer(event: PointerEvent) {
     if (this.disposed || !this.stage?.isConnected || !(event.target instanceof Element)) return;
     if (event.button !== 0 || !this.stage.contains(event.target) || event.target.closest("button,[data-camera],.player-card[role=button]")) return;
-    const rect = this.stage.getBoundingClientRect();
     if (this.view.mode === "aim") return;
-    if (this.view.mode === "mix") {
-      const counter = this.hall.counter;
-      if (counter.busy || this.cups[this.me]?.left) return;
-      const glass = this.onGlass(event);
-      const index = glass ? -1 : this.bottleAt(event.clientX, event.clientY);
-      // Only raycast all the cabinet instances on a press, never in the render loop.
-      const slot = !glass && index < 0
-        ? this.view.pick(event.clientX,event.clientY,[counter.shelves.stock])?.instanceId : undefined;
-      if (index !== -1 || slot !== undefined || glass) {
-        if (slot !== undefined) this.pickBottle(counter.shelves.slots[slot].pour, slot);
-        else if (index !== -1) this.pickBottle(index);
-        this.mixPress = event.pointerId;
-        event.preventDefault();
-        event.stopPropagation();
-      }
-      return;
-    }
+    if (this.view.mode === "mix" || this.placing) return;
     // A press on your own card on the table lifts it.
     const guest = this.guests.get(this.me);
-    if (!guest || !this.cardTarget()) return;
-    if (this.view.mode === "seat") {
-      point.copy(guest.card.position).project(this.view.camera);
-      const sx = (point.x * .5 + .5) * this.width, sy = (.5 - point.y * .5) * this.height;
-      if (Math.hypot(event.clientX - sx, event.clientY - sy) < Math.min(rect.width, rect.height) * .085) {
-        this.holdCard(event.pointerId); event.preventDefault(); event.stopPropagation();
-      }
+    if (!guest || !this.cardTarget() || !guest.card.root.visible || this.view.dealing) return;
+    if (this.view.pick(event.clientX,event.clientY,[guest.card.root])) {
+      this.revealCard();
+      event.preventDefault(); event.stopPropagation();
     }
-  }
-
-  private onPointerUp(event: PointerEvent) {
-    if (event.pointerId === this.mixPress) {
-      this.mixPress = undefined;
-      if (this.view.mode === "mix" && this.onGlass(event)) this.use();
-    }
-    if (event.pointerId === this.heldPointer) this.cancelHold();
   }
 
   private cardTarget() {
     const state = this.state;
-    return !!state && !state.recovery && !!this.priv?.role && this.view.mode === "seat" &&
-      !this.motionRef.roaming && (state.night ? state.night.step === "peek" && !state.night.paused :
+    return !!state && !state.recovery && !!this.priv?.role && this.priv.playerId === this.me && this.view.mode === "seat" &&
+      !this.motionRef.roaming && (state.night ? !state.night.paused && (["peek","bow"].includes(state.night.step) && !state.night.done.includes(this.me)) :
         ["team", "speech", "vote", "mission", "reveal"].includes(state.phase));
   }
 
@@ -772,7 +839,6 @@ export class World {
 
   private goToBar() {
     if (!this.state || this.state.recovery || mustSit(this.state.phase)) return;
-    if (this.view.mode === "mix") return this.leaveBar();
     if (this.byBar) return this.enterBar();
     if (this.view.mode === "overview") this.view.setMode("seat");
     this.walkTo(SPOTS.mix.x, SPOTS.mix.z + .37);
@@ -780,18 +846,22 @@ export class World {
   }
 
   private enterBar() {
-    this.headingToBar = false;
+    this.headingToBar = this.placing = false;
     this.view.setMode("mix");
+    this.pointer=undefined;
   }
 
   private putGlass() {
-    if (this.view.mode !== "mix" || this.hall.counter.busy || !this.cups[this.me]) return;
-    this.hall.counter.reset();
-    this.hooks?.scene({ op: "put" });
-  }
-
-  private pickBottle(index: number, slot?: number) {
-    if (this.hall.counter.select(index, slot)) this.sound.play("pick");
+    const counter=this.hall.counter;
+    if (this.view.mode === "mix") {
+      if (counter.busy) return;
+      if (counter.selected>=0) { counter.putBack(performance.now());this.sound.play("clink"); }
+      else if (this.cups[this.me]) this.hooks?.scene({ op: "put" });
+      return;
+    }
+    this.view.lookOutside();
+    this.placing=!this.placing;
+    this.errand=undefined;
   }
 
   private startPour(index: number, now: number) {
@@ -800,11 +870,11 @@ export class World {
   }
 
   private leaveBar() {
-    if (this.cups[this.me]?.left) this.sound.play("clink");
-    this.mixPress = undefined;
+    this.lifting=false;
+    if (this.cups[this.me]) this.sound.play("clink");
+    this.ledger?.close();
     this.hall.counter.reset();
     this.view.setMode(this.motionRef.roaming ? "follow" : "seat");
-    // The counter faces north regardless of the player's chair.
     if (this.view.mode === "follow") this.view.yaw = Math.PI - .33;
   }
 
@@ -815,41 +885,176 @@ export class World {
       if (counter.busy) return;
       if (this.cups[this.me]?.left) this.leaveBar();
       else if (counter.selected >= 0) this.pour(counter.selected);
-    } else if (this.cups[this.me]?.left) this.sip();
-    else if (this.byBar) this.enterBar();
+      else if (this.aiming?.kind==="book" || this.aiming?.kind==="bottle") this.handleBar(this.aiming);
+      else this.lift();
+    } else if(this.placing) this.placing=false;
+    else if (this.nearby && (this.cups[this.me] || !this.withinReach())) this.toggleFixture(this.nearby);
+    else if (this.cups[this.me]?.left) this.sip();
+    else {
+      const g=!this.cups[this.me] && this.withinReach();
+      if (g)this.hooks?.scene({op:"collect",id:g.id});
+      else if (this.byBar) this.enterBar();
+    }
   }
 
-  private onGlass(event: PointerEvent) {
-    const glass = this.hall.counter.glass.root;
-    point.copy(glass.position);
-    point.y += .17;
+  private toggleFixture(f: Fixture) {
+    const pos = this.motionRef.localPose;
+    if (this.view.mode !== "follow" || !pos || !canReachFixture(f.id,pos.x,pos.z)) return;
+    this.hooks?.scene({op:"fixture", id:f.id, on:!this.active(f.id)});
+  }
+
+  private lift(){
+    if (this.cups[this.me]) this.leaveBar();
+    else {
+      this.lifting=true;
+      this.hooks?.scene({op:"glass"});
+    }
+  }
+
+  private barTarget(x:number,y:number):BarTarget|undefined {
+    const counter=this.hall.counter;
+    point.copy(counter.glass.root.position);
+    point.y+=.17;
     point.project(this.view.camera);
-    const x = (point.x + 1) * this.width / 2, y = (1 - point.y) * this.height / 2;
-    return Math.hypot(event.clientX - x, event.clientY - y) <= 30 ||
-      !!this.view.pick(event.clientX, event.clientY, [glass]);
+    if (point.z<1 && (Math.hypot(x-(point.x+1)*this.width*.5,y-(1-point.y)*this.height*.5)<26 ||
+        this.view.pick(x,y,[counter.glass.root])))return {kind:"glass"};
+    // The books and bottle fronts have a common picking plane, with a little
+    // tolerance between bottles for thumbs. Do not raycast 130 meshes per frame.
+    const ray=this.barRay;
+    ray.setFromCamera(this.ndc(x,y),this.view.camera);
+    const z=counter.shelves.slots[0].position.z+.11;
+    const d=(z-ray.ray.origin.z)/ray.ray.direction.z;
+    if (!(d>0))return;
+    ray.ray.at(d,point);
+    if (Math.abs(point.x)<.76 && point.y>2.28 && point.y<3.1) {
+      const book=this.view.pick(x,y,[counter.shelves.books]);
+      if(book)return {kind:"book",page:clamp(Math.round(book.point.x/.235+2.5),0,5)};
+    }
+    let best=.181,slot=-1;
+    for(const [i,b] of counter.shelves.slots.entries()){
+      if (i===counter.selectedSlot || Math.abs(b.position.x-point.x)>.45)continue;
+      const t=(b.position.z+.055-ray.ray.origin.z)/ray.ray.direction.z;
+      const dy=ray.ray.origin.y+ray.ray.direction.y*t-b.position.y;
+      const dx=Math.abs(ray.ray.origin.x+ray.ray.direction.x*t-b.position.x);
+      if (dy>-.02 && dy<b.matrix.elements[5]*.81 && dx<best){best=dx;slot=i;}
+    }
+    if(slot>=0)return {kind:"bottle",slot};
   }
 
-  /** Which house bottle is under a screen position, or -1. */
-  private bottleAt(clientX: number, clientY: number): number {
-    const hit = this.view.pick(clientX, clientY, this.hall.counter.bottles);
-    if (!hit) return -1;
-    let node: T.Object3D | null = hit.object;
-    while (node) { const index = this.hall.counter.bottles.findIndex(bottle => bottle === node); if (index >= 0) return index; node = node.parent; }
-    return -1;
+  private handleBar(target?:BarTarget){
+    const c=this.hall.counter;
+    if (c.busy)return;
+    if (this.cups[this.me]?.left) {this.leaveBar();return}
+    if (target?.kind==="book"){
+      if(!this.ledger?.open)this.ledger=openLedger(target.page,()=>this.sound.play("pick",{gain:.44}));
+    } else if (target?.kind==="glass"){
+      if (c.selected>=0 && !this.cups[this.me]?.left) this.pour(c.selected);
+      else this.lift();
+    } else if(target?.kind==="bottle" && !this.cups[this.me]?.left){
+      if(c.select(target.slot))this.sound.play("pick");
+      this.view.centerBar();
+    } else if(c.selected>=0) this.putGlass();
+    else this.view.centerBar();
   }
 
-  /** Pour one measure from a house bottle into the glass in hand. */
+  private withinReach(){
+    const sim=this.motionRef.localPose??this.guests.get(this.me);
+    return sim && this.tray.nearest(sim.x,sim.z);
+  }
+
+  private ndc(x:number,y:number){return new T.Vector2(x/this.width*2-1,1-y/this.height*2)}
+  private tap(x:number,y:number) {
+    if (!this.state || this.state.recovery || this.view.peek || this.view.dealing || this.view.mode === "aim") return false;
+    const ndc=this.ndc(x,y);
+    const ray = new T.Raycaster();
+    ray.setFromCamera(ndc,this.view.camera);
+    if (this.view.raisable() && !this.view.roomView && !this.placing && !this.view.lookout) {
+      if (this.state.phase === "team" && this.priv?.canPropose) {
+        const choice = this.party.pick(ray);
+        if (choice) { this.sound.play("pick"); this.hooks?.choose(choice); return true; }
+      }
+      const decision = this.lamps.pick(ray) ?? this.ballots.pick(ray);
+      if (decision) {
+        const button = this.host?.parentElement?.querySelector<HTMLButtonElement>(`[data-action="${decision}"]:enabled`);
+        if (button) { button.click(); return true; }
+      }
+      const quest = this.board.questAt(ray);
+      if (quest !== undefined) {
+        const button = this.host?.parentElement?.querySelector<HTMLButtonElement>(
+          `button[data-quest-index="${quest}"]:enabled,button[data-quest-detail="${quest}"]:enabled`
+        );
+        if (button) { button.click(); return true; }
+      }
+    }
+    if (mustSit(this.state.phase)) return false;
+    if (this.view.mode==="mix") {
+      const held=this.hall.counter.inHand;
+      if (held && this.view.pick(x,y,[held]))this.putGlass();
+      else this.handleBar(this.barTarget(x,y));
+      return true;
+    }
+    if (this.placing) {
+      const spot=this.tray.target(this.view.camera,ndc);
+      if(spot) this.reach(spot.x,spot.z,{op:"place",x:spot.x,z:spot.z});
+      return true;
+    }
+    const g=!this.cups[this.me] && this.tray.at(this.view.camera,ndc);
+    if (g) {
+      this.reach(g.x,g.z,{op:"collect",id:g.id});
+      return true;
+    }
+    if (this.state.phase === "result") return false;
+    if (this.view.lookout) {
+      this.view.lookOutside();
+      return true;
+    }
+    const pos = this.motionRef.localPose;
+    if (this.view.mode === "follow" && pos) {
+      for (const f of FIXTURES) {
+        if (!canReachFixture(f.id,pos.x,pos.z)) continue;
+        const w = f.width/2+.12, side = Math.abs(f.rotation) === pi/2;
+        const dx = side ? .24 : w, dz = side ? w : f.kind === "lantern" ? w : .24;
+        if (ray.ray.intersectsBox(new T.Box3(
+          new T.Vector3(f.x-dx,f.sill-.08,f.z-dz),new T.Vector3(f.x+dx,f.sill+f.height+.08,f.z+dz),
+        ))) {
+          this.toggleFixture(f);
+          return true;
+        }
+      }
+    }
+    if (ray.ray.intersectsBox(barBounds) || ray.ray.intersectsBox(cabinetBounds)) {
+      this.goToBar();
+      return true;
+    }
+    return false;
+  }
+  private reach(x:number,z:number,op:SceneOp) {
+    const sim=this.motionRef.localPose??this.guests.get(this.me);
+    if(!sim)return;
+    this.placing=false;
+    if (Math.hypot(sim.x-x,sim.z-z)<=reachAt(x,z)) this.hooks?.scene(op);
+    else {
+      if(this.view.mode==="overview")this.view.setMode("seat");
+      this.walkTo(x,z);
+      if (this.motionRef.destination)this.errand={x,z,op};
+    }
+  }
+
   private pour(pour: number) {
-    const cup = this.cups[this.me];
-    if (cup && cup.left > 0) { this.hooks?.toast("手里已经有一杯了，先喝完或放下。"); return; }
-    if (cup && cup.mix.length >= MEASURES) { this.hooks?.toast("三份已经倒满了。"); return; }
+    if (this.cups[this.me]?.left)return;
     const now = performance.now();
     if (now - this.lastPourSent < SCENE_COOLDOWN_MS + 40) return;
     this.lastPourSent = now;
+    this.view.centerBar();
     this.hooks?.scene({ op: "pour", pour });
   }
 
-  private mixPress?: number;
+  private aiming?:BarTarget;
+  private barRay=new T.Raycaster();
+  private ledger?:HTMLDialogElement;
+  private lifting=false;
+  private placing=false;
+  private errand?:{ x:number; z:number; op:SceneOp };
   private pointer?: { x: number; y: number };
   private lastPourSent = 0;
   private lastSipSent = 0;
@@ -874,17 +1079,28 @@ export class World {
     const rect = stage.getBoundingClientRect();
     if (!rect.width || rect.bottom < 0 || rect.top > innerHeight) return;
     this.stageRect = rect;
-    if (this.width !== innerWidth || this.height !== innerHeight) {
+    const changed = display.profile !== this.applied?.profile;
+    if (this.applied !== display) {
+      this.gpu.toneMappingExposure = 1.04 * display.brightness / 100;
+      if (changed || this.applied?.shadows !== display.shadows) {
+        const size = Math.min(this.maxEdge, shadowSize(display, this.coarse));
+        const filter = { low: 2, auto: 4, high: 8, ultra: 16 }[display.profile];
+        this.gpu.shadowMap.enabled = size > 0;
+        this.hall.setQuality(size, Math.min(filter, this.gpu.capabilities.getMaxAnisotropy()), display.profile === "low");
+      }
+      this.applied = display;
+    }
+    if (changed || this.dpr !== devicePixelRatio || this.width !== innerWidth || this.height !== innerHeight) {
       this.width = innerWidth; this.height = innerHeight;
-      // Cap the backing buffer on Retina / 4K screens independently of server RAM.
-      const ratio = Math.min(Math.max(devicePixelRatio, this.coarse ? 1.35 : 1.5), 2, Math.sqrt(3600000 / (this.width * this.height)));
+      this.dpr = devicePixelRatio;
+      const ratio = renderRatio(display.profile, this.coarse, this.width, this.height, this.dpr, this.maxEdge);
       this.maxRatio = ratio;
       this.sampleFrames = this.sampleDuration = 0;
       this.gpu.setDrawingBufferSize(this.width, this.height, ratio);
     }
     // Scale the render buffer down on slow devices without changing physics or pointer coordinates.
     const elapsed = now - this.last;
-    if (elapsed > 14 && elapsed < 500) {
+    if (display.profile === "auto" && elapsed > 14 && elapsed < 500) {
       this.sampleFrames++;
       this.sampleDuration += elapsed;
     }
@@ -893,7 +1109,7 @@ export class World {
       const ratio = this.gpu.getPixelRatio();
       const target = this.coarse || this.inFoyer ? 33 : 20;
       const scale = mean > target * 1.5 ? .83 : mean < target * 1.04 ? 1.09 : 1;
-      const next = clamp(ratio * scale, Math.min(this.maxRatio, .92), this.maxRatio);
+      const next = clamp(ratio * scale, Math.min(this.maxRatio, 1.05), this.maxRatio);
       if (Math.abs(next - ratio) > .055) this.gpu.setDrawingBufferSize(this.width, this.height, next);
       this.sampleFrames = this.sampleDuration = 0;
     }
@@ -904,29 +1120,34 @@ export class World {
     if (this.inFoyer) {
       const aspect = this.width / this.height;
       const angle = this.foyerAngle + (this.reduced ? 0 : Math.sin(now * .00017) * .065);
-      const distance = 7.2;
+      const distance = 8.75;
       camera.position.set(distance * Math.sin(angle), 3.48, distance * Math.cos(angle));
       camera.fov = T.MathUtils.radToDeg(2 * Math.atan(.5 / Math.min(1.09, aspect * 1.15)));
       camera.aspect = aspect;
       camera.lookAt(0, aspect < .61 ? 1.45 : aspect < .92 ? .85 : 1.53, 0);
       camera.updateProjectionMatrix();
-      this.hall.update(now, dt, false);
+      this.hall.update(now, dt, false, this.active);
       this.gpu.render(this.scene, camera);
       return;
     }
     this.followSelf();
+    const opening=this.view.lookout, pos=this.motionRef.localPose;
+    if (opening && (!this.active(opening.id) || !pos || !pos.grounded ||
+        Math.hypot(pos.vx,pos.vz)>.45 || !canReachFixture(opening.id,pos.x,pos.z))) this.view.lookOutside();
+    this.view.serve=!!this.cups[this.me]?.left && !this.hall.counter.busy;
+    this.tickCards(now, elapsed);
     this.view.update(rect, mine?.actor.root.position, clamp(elapsed * .001, .001, .4), this.width, this.height);
     // From above the table the camera rises through the roof; the beams and chandelier would fill the view.
-    this.hall.sky.visible = this.view.elevation < .24 && camera.position.y < ROOM.height - .25;
+    this.hall.sky.visible = !this.view.dealing?.lights && this.view.elevation < .24 && camera.position.y < ROOM.height - .25;
     const offsetX = this.width * .5 - rect.x, offsetY = this.height * .5 - rect.y;
 
-    this.hall.update(now, dt, this.view.mode === "mix");
+    this.hall.update(now, dt, this.view.mode === "mix", this.active);
     this.tickProps(now, dt);
     this.tickShot(now);
 
     // Where the local player is allowed to stand decides what the camera is doing.
     if (mustSit(this.state?.phase ?? "lobby") && this.view.mode === "follow") this.view.setMode("seat");
-    const localSeat = (this.view.mode === "seat" || this.view.mode === "aim" || this.view.mode === "mix" ||
+    const localSeat = !this.view.dealing && (this.view.mode === "seat" || this.view.mode === "aim" || this.view.mode === "mix" ||
       (this.view.mode === "overview" && this.view.elevation < .36));
     const myIndex = this.guestIndex(this.me);
     this.chairs.forEach((chair, i) => { chair.visible = i !== myIndex || !localSeat; });
@@ -961,7 +1182,7 @@ export class World {
       guest.lift = lerp(guest.lift, hopY, 1 - Math.exp(-dt * 30));
       const root = guest.actor.root;
       root.position.set(guest.x, guest.lift, guest.z);
-      root.visible = this.view.mode !== "mix" && !(id === this.me && localSeat);
+      root.visible = this.view.mode !== "mix" && !(id === this.me && (localSeat || this.view.lookout || (this.view.drafting && this.view.mode === "overview" && !roaming && !this.view.roomView)));
       // The flat view's marker uses floor coordinates. Its label must follow the 3D feet here.
       if (pose?.pawn && id !== this.me) {
         point.set(guest.x, guest.lift, guest.z).project(camera);
@@ -979,7 +1200,8 @@ export class World {
       const selected = seatEl?.firstElementChild?.classList.contains("selected");
       const since = now - (this.glasses.get(id)?.sippedAt ?? -Infinity);
       guest.actor.sip = Math.sin(pi * clamp(since / 860, 0, 1));
-      guest.actor.carrying = !!this.cups[id]?.left || since < 850;
+      guest.actor.carrying = !!this.cups[id] || since < 850;
+      this.drawCard(id, guest, now);
       guest.actor.animate(now, dt, this.guestIndex(id), !roaming, guest.yaw, roaming ? guest.speed : 0, roaming ? jump : 0, Number(selected || seatEl?.matches(":hover")));
       if (roaming && guest.speed > .12) {
         guest.step += dt * guest.speed;
@@ -988,9 +1210,14 @@ export class World {
       guest.die.update(now);
       if (id === this.me && this.disc.visible && Math.hypot(guest.x - this.disc.position.x, guest.z - this.disc.position.z) < .3) this.disc.visible = false;
 
-      // The card on the table: lifted while held, turned to show its face.
-      this.drawCard(id, guest, now, camera);
       this.drawGlass(id, guest, now, camera, roaming);
+    }
+
+    if (this.trophies) {
+      const show = !this.view.lookout && !this.view.peek && !this.state?.night && !this.shot && this.view.mode !== "aim" && this.view.mode !== "mix";
+      this.trophies.root.visible = show;
+      const ceiling = 1 - 2 * (Math.max(0, rect.top) + 56) / this.height;
+      if (show) this.trophies.update(this.state?.players ?? [], this.guests, camera, this.reduced ? 0 : now, ceiling);
     }
 
     // Flames burn and fade.
@@ -1017,7 +1244,7 @@ export class World {
       this.center.style.left = cx + "px";
       this.center.style.top = cy + "px";
       // Leave the candle visible in the lobby. Centre the actual game prompts over the felt.
-      const offset = this.state?.phase === "lobby" || this.view.mode !== "overview" || this.view.roomView;
+      const offset = this.state?.phase === "lobby" || this.view.drafting || this.view.mode !== "overview" || this.view.roomView;
       this.center.classList.toggle("inn-offset", offset);
     }
     this.seats.forEach((seat, i) => {
@@ -1032,13 +1259,14 @@ export class World {
       // reachable, even on a phone where the projected point can fall outside the stage box.
       const wide = this.view.mode === "overview";
       const edge = Math.min(rect.height * .085, 52), top = Math.min(rect.height * .076, 54);
-      const hide = this.view.roomView || (id === this.me && localSeat) || Math.abs(projected.z) > 1 ||
+      const hide = !!this.view.dealing || this.view.roomView || (id === this.me && localSeat) || Math.abs(projected.z) > 1 ||
         this.view.mode === "mix" || this.view.mode === "follow" ||
         (!wide && (sx < -20 || sx > rect.width + 20 || sy < 0 || sy > rect.height + 20));
       seat.hidden = hide;
       seat.classList.toggle("inn-nearby", this.view.mode === "follow");
       if (hide) return;
-      const px = clamp(sx, limit, rect.width - limit);
+      const ownRack = wide && this.view.drafting && id === this.me && sy > rect.height*.72;
+      const px = clamp(sx - (ownRack ? rect.width * .31 : 0), limit, rect.width - limit);
       const py = wide ? clamp(sy, top, Math.max(top, rect.height - edge)) : sy;
       seat.style.left = px + "px";
       seat.style.top = py + "px";
@@ -1048,7 +1276,7 @@ export class World {
       // On a wide screen keep the far guests' names inside the rim, clear of nearby faces.
       const inset = !wide && rect.width >= 540 && this.seats.length >= 6 && Math.cos(direction) > -.1;
       const push = side * Math.pow(Math.abs(side), 5) * Math.min(rect.width * .05, 65) * (inset ? -.55 : 1);
-      const labelX = clamp(sx + push, limit, rect.width - limit) - px;
+      const labelX = ownRack ? 0 : clamp(sx + push, limit, rect.width - limit) - px;
       const stagger = !wide && this.seats.length >= 8 && rect.width < 540
         ? Math.max(0, .20 - Math.cos(direction)) * 36 : 0;
       seat.style.setProperty("--label-x", Math.round(labelX) + "px");
@@ -1063,80 +1291,110 @@ export class World {
     return Math.max(0, this.state?.players.findIndex(player => player.id === id) ?? 0);
   }
 
-  private drawCard(id: string, guest: Guest, now: number, camera: T.PerspectiveCamera) {
-    const state = this.state;
-    const night = state?.night;
-    const mine = id === this.me;
-    const held = mine && this.view.mode === "seat" && !this.motionRef.roaming &&
-      ((this.cardHeld && this.cardTarget()) || now < this.showUntil);
-    if (mine) this.stage?.toggleAttribute("data-peeking", held);
-    guest.card.visible = !!state && !state.recovery && !!this.priv?.role &&
-      (held || (night ? night.step === "peek" : ["team", "vote", "mission", "speech", "assassin", "reveal"].includes(state.phase)));
-    if (!guest.card.visible) return;
-    if (held) {
-      const raised = clamp((now - this.cardSince) / LIFT_MS, 0, 1);
-      if (!this.peekSent && raised >= 1 && night?.step === "peek" && !night.done.includes(id)) {
-        this.peekSent = true;
-        this.hooks?.act("peek");
+  private tickCards(now: number, elapsed: number) {
+    const count = this.guests.size;
+    const night = this.state?.night;
+    const bowed = !!night && !this.state?.recovery && (night.step === "bow" ? night.done.includes(this.me) :
+      night.step !== "peek" && night.step !== "dawn" && !this.priv?.night?.raised);
+    this.view.bowed = this.reduced ? Number(bowed) :
+      T.MathUtils.damp(this.view.bowed, Number(bowed), 6, Math.max(0,elapsed)*.001);
+    this.stage?.toggleAttribute("data-bowed",this.view.bowed>.6);
+    if (this.state?.recovery || (!this.lightsFor && !this.delivery && !this.collection && night?.step !== "peek")) this.dealStart = -Infinity;
+    const timeline = Math.max(0,now-this.dealStart);
+    const lights = timeline < this.lightsFor;
+    const round = this.collection ?? this.delivery;
+    const cards = this.collection ? this.state?.history.at(-1)?.cards ?? [] : [];
+    const n = cards.length;
+    const offset = this.collection ? SEAL_MS : this.lightsFor;
+    const age = timeline - offset;
+    const last = this.lastDealFrame - offset;
+    const duration = round || night?.step === "peek" ? dealDuration(count,round) : 0;
+    const handling = !lights && age < duration;
+    const showing = n > 0 && Number.isFinite(timeline);
+    const dealing = lights || handling || showing && timeline < revealedAt(n);
+    const dealer = this.hall.dealer;
+    const hosting = !!this.state && !["lobby","result"].includes(this.state.phase);
+    const moving = showing || !!duration && !lights && age < duration+1600;
+    dealer.update(now, moving ? age : Infinity, count, moving ? round : undefined, hosting);
+    this.view.dealing = dealing || showing ? {
+      elapsed:age, bartender:dealer.root.position, collecting:!!this.collection, lights,
+      spread: showing ? timeline - spreadAt(n) : undefined, cards:n
+    } : undefined;
+    this.stage?.toggleAttribute("data-dealing",dealing);
+    this.stage?.toggleAttribute("data-lights",lights);
+    this.stage?.toggleAttribute("data-showdown",showing);
+    if (showing) this.board.root.visible = false;
+    this.showdown.tick(showing ? cards : [],timeline,dealer.root.position);
+    this.lamps.tick(now);
+    if (showing) {
+      for (let i=0;i<n;i++) {
+        const cue = turnAt(n,i)+TURN_MS*.44;
+        if (this.lastDealFrame < cue && timeline >= cue && timeline-cue < 220)
+          this.sound.play("card",{gain:.93,pan:(i-(n-1)/2)*.12});
       }
-      const title = this.priv?.roleName;
-      const side = this.priv?.side;
-      if (title && side && guest.cardFace.userData.title !== title) {
-        const canvas = document.createElement("canvas");
-        canvas.width = 400; canvas.height = 576;
-        const ink = canvas.getContext("2d")!;
-        ink.fillStyle = "#fff7e2";
-        ink.fillRect(0, 0, 400, 576);
-        ink.strokeStyle = "#c99b4e";
-        ink.lineWidth = 6;
-        ink.strokeRect(16, 16, 368, 544);
-        ink.lineWidth = 2;
-        ink.strokeRect(26, 26, 348, 524);
-        ink.fillStyle = side === "good" ? "#07594e" : "#8d2731";
-        ink.textAlign = "center";
-        ink.font = "bold 60px serif";
-        ink.fillText(title, 200, 285, 360);
-        ink.font = "bold 38px serif";
-        ink.fillText(FACTION_NAMES[side], 200, 362);
-        const texture = new T.CanvasTexture(canvas);
-        texture.colorSpace = T.SRGBColorSpace;
-        guest.cardFace.map?.dispose();
-        guest.cardFace.map = texture;
-        guest.cardFace.userData.title = title;
-        guest.cardFace.needsUpdate = true;
-      }
-      // Lift the card from the felt to right in front of the eye, then turn it over.
-      const eye = camera.position;
-      const fwd = new T.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-      const ease = raised * raised * (3 - 2 * raised);
-      const rect = this.stageRect!;
-      const focal = this.height / (2 * Math.tan(T.MathUtils.degToRad(camera.fov) * .5));
-      const distance = focal * .72 / Math.min(rect.height * .62, rect.width * .84, 340);
-      const hover = eye.clone().addScaledVector(fwd, distance);
-      guest.card.position.lerpVectors(this.cardRest(guest), hover, ease);
-      guest.card.quaternion.copy(camera.quaternion);
-      const turn = clamp((raised - .35) / .5, 0, 1);
-      guest.card.rotateY(pi * (1 - turn));
-      guest.card.rotateZ(Math.sin(ease) * .03);
-      guest.card.scale.setScalar(1);
-      guest.cardFace.emissiveIntensity = .25 + .35 * ease;
-    } else {
-      guest.card.position.copy(this.cardRest(guest));
-      guest.card.rotation.set(pi / 2, 0, guest.angle);
-      guest.card.scale.setScalar(1);
-      guest.cardFace.emissiveIntensity = .18;
     }
+    if (last < duration && Number.isFinite(age)) {
+      const crossed = (t:number) => last < t && age >= t && age - t < 220;
+      if (round?.collect && crossed(shuffleMs(count,round))) this.sound.play("shuffle");
+      if (age>0 && !round?.collect && Math.floor(age / 330) !== Math.floor(last / 330)) this.sound.play("step",{gain:.45});
+      for (let i=0; i<count; i++) {
+        if (round && !round.seats.includes(i)) continue;
+        for (let copy=0; copy<(round && !round.collect ? 2 : 1); copy++) {
+          if (crossed(dealLandingMs(i,count,round,copy))) {
+            this.sound.play(round?.collect ? "collect" : "card", {gain:.76,pan:Math.sin((i-.5)*2*pi/count)*.6});
+          }
+        }
+      }
+    }
+    this.lastDealFrame = timeline;
+    const reading = this.cardTarget() && !dealing && this.cardOpen;
+    if (!reading) this.closeCard();
+    this.ballots.tick(now,dealer,round,handling);
+    if (lights) this.ballots.root.visible = false;
+    if (this.state?.phase === "team") this.party.tick(now);
+    this.view.ballot = !reading && !dealing && !!this.priv?.canVote;
+    if (this.ballots.sealing && (!showing || age < 0)) this.view.dealing = undefined;
+    this.view.mission = !reading && (this.ballots.sealing || !dealing && !!this.priv?.canMission);
+    const previous = this.lean;
+    const step = clamp(reading ? Math.min(now - this.cardSince,elapsed) : elapsed, 0, 190) / (reading ? LIFT_MS : 470);
+    this.lean = this.reduced ? Number(reading) : clamp(this.lean + (reading ? step : -step),0,1);
+    if (previous < .4 && this.lean >= .4) this.sound.play("card",{gain:.64,speed:.2});
+    this.view.peek = T.MathUtils.smoothstep(this.lean,0,.93);
+    this.stage?.toggleAttribute("data-peeking", this.lean > 0);
+    if (this.state?.phase === "team") this.party.root.visible = !this.lean && !this.state.recovery;
+    if (this.lean) this.ballots.root.visible = this.lamps.root.visible = false;
   }
 
-  private cardRest(guest: Guest) {
-    return this.restSpot.get(guest) ?? guest.card.position;
+  private drawCard(id: string, guest: Guest, now: number) {
+    const state = this.state, night = state?.night, mine = id === this.me;
+    const card = guest.card, index = this.guestIndex(id);
+    card.root.visible = !!state && !state.recovery && !!this.priv?.role && (state.phase === "reveal" || !!this.lean && mine);
+    if (!card.root.visible) { card.curl(0); return; }
+    card.root.position.copy(card.rest);
+    card.root.rotation.set(0,pi-guest.angle,0);
+    const inHand = night?.step === "peek" && this.hall.dealer.dealCard(index,card.root,card.rest);
+    card.shadow.visible = !inHand;
+    if (inHand) { card.curl(0); return; }
+
+    let lift = 0;
+    if (mine && this.view.mode === "seat" && this.lean && this.priv?.role) {
+      card.identify(this.priv.role, this.priv.servantVariant, guest.avatar);
+      lift = T.MathUtils.smoothstep(this.lean,.36,1);
+    } else if (!mine && night?.step === "peek" && guest.examinedAt !== undefined) {
+      // Other seats see only an unmarked fold and the public gesture.
+      const landed = this.dealStart + dealLandingMs(index,this.guests.size);
+      const t = now - Math.max(landed + 100,guest.examinedAt);
+      lift = T.MathUtils.smoothstep(t,150,680) - T.MathUtils.smoothstep(t,1540,2060);
+    }
+    card.curl(lift);
+    if (night?.step === "peek") guest.actor.manner(lift > .02 ? "card" : undefined);
   }
 
   private drawGlass(id: string, guest: Guest, now: number, camera: T.PerspectiveCamera, roaming: boolean) {
     const cup = this.cups[id];
     const glass = this.glasses.get(id);
     const isMe = id === this.me;
-    if (!guest.actor.carrying || this.view.mode === "mix") {
+    if (!guest.actor.carrying || this.view.dealing?.collecting || this.view.mode === "mix" || (isMe && (this.view.lookout || this.view.peek))) {
       if (glass) glass.root.visible = false;
       return;
     }
@@ -1144,17 +1402,19 @@ export class World {
     const mix = cup?.mix ?? g.recipe ?? [];
     if (g.recipe !== mix && mix.length) {
       g.recipe = mix;
-      const hex = brew(mix).color;
+      const hex = cup?.seal?.color??blend(mix);
       g.mesh.color.setHex(hex);
       g.mesh.emissive.setHex(hex);
     }
-    const fill = ((cup?.left ?? 0) + 1 - T.MathUtils.smoothstep(now - g.sippedAt,220,550)) / SIPS;
+    const fill = cup && !cup.left ? cup.mix.length/MEASURES : ((cup?.left ?? 0) + 1 - T.MathUtils.smoothstep(now - g.sippedAt,220,550)) / SIPS;
     g.liquid.visible = fill > 0;
+    g.decorate(cup?.seal,fill,now);
+    g.mesh.emissiveIntensity=.1+(cup?.seal?.grade??0)*.051;
     const radius = .91 + .09 * fill;
     g.liquid.scale.set(radius, fill, radius);
     g.liquid.position.y = .042 + .131 * fill;
     g.liquid.rotation.y = now * .0008;
-    if (isMe && this.view.mode === "seat") {
+    if (isMe && this.view.mode === "seat" && !this.view.dealing && guest.actor.sip > 0) {
       // First-person glass held at the lower corner of the view.
       const right = new T.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
       const down = new T.Vector3(0, -1, 0).applyQuaternion(camera.quaternion);
@@ -1180,14 +1440,35 @@ export class World {
       g.root.rotation.set(-guest.actor.sip*.32, guest.actor.root.rotation.y, 0, "YXZ");
       g.root.scale.setScalar(.72);
     } else {
-      const k = (Math.hypot(guest.x, guest.z) - .94) / (Math.hypot(guest.x, guest.z) || 1);
-      g.root.position.set(guest.x * k + .38 * Math.cos(guest.angle), TABLE.top + .006, guest.z * k + .38 * Math.sin(guest.angle));
+      const serving = this.state?.phase === "mission" || this.state?.phase === "vote";
+      const k = (Math.hypot(guest.x, guest.z) - (serving ? 1.46 : .94)) / (Math.hypot(guest.x, guest.z) || 1);
+      g.root.position.set(guest.x * k + .56 * Math.cos(guest.angle), TABLE.top + .006, guest.z * k + .56 * Math.sin(guest.angle));
       g.root.scale.setScalar(.57);
     }
   }
 
+  private windAt = 0;
+  private updateWind(now:number) {
+    if (!this.sound.enabled || now < this.windAt) return;
+    this.windAt = now + 130;
+    const pos=this.motionRef.localPose ?? this.guests.get(this.me);
+    let nearest:Fixture|undefined, distance=Infinity;
+    for (const id of this.fixtures) {
+      const f=FIXTURES[id];
+      if (!pos || !f || (f.kind !== "door" && f.kind !== "window")) continue;
+      const d=Math.hypot(pos.x-f.x, pos.z-f.z);
+      if (d<distance) {distance=d; nearest=f;}
+    }
+    if (!nearest) return this.sound.wind(0);
+    point.set(nearest.x,2,nearest.z).project(this.view.camera);
+    this.sound.wind(.76/(1+.085*distance*distance),point.x*.72);
+  }
+
   private tickProps(now: number, dt: number) {
+    this.updateWind(now);
     const sim = this.motionRef.localPose;
+    this.nearby = sim && this.view.mode === "follow" && this.state?.phase !== "result"
+      ? this.view.lookout ?? nearestFixture(sim.x,sim.z) : undefined;
     this.byBar = !!sim && this.motionRef.roaming && near("mix", sim.x, sim.z);
     if (this.headingToBar && !this.motionRef.destination) {
       this.headingToBar = false;
@@ -1196,21 +1477,32 @@ export class World {
     const counter = this.hall.counter;
     const mixing = this.view.mode === "mix";
     const cup = this.cups[this.me];
+    this.stage?.toggleAttribute("data-serving", mixing && (!!cup?.left || counter.busy));
     const mix = cup?.mix;
     if (mix !== this.mixedRecipe) {
       this.mixedRecipe = mix;
-      this.mixedColor = mix?.length ? brew(mix).color : 0xffffff;
+      this.mixedColor = cup?.seal?.color??(mix?.length ? blend(mix) : 0xffffff);
     }
-    counter.hover = mixing && !this.coarse && this.pointer ? this.bottleAt(this.pointer.x, this.pointer.y) : -1;
+    if(this.errand && !this.motionRef.destination){
+      const {x,z,op}=this.errand;
+      this.errand=undefined;
+      if (sim && Math.hypot(sim.x-x,sim.z-z)<=reachAt(x,z)+.5)this.hooks?.scene(op);
+      else this.hooks?.toast("够不着。");
+    }
+    const stage=this.stageRect!;
+    const center={x:stage.left+stage.width*.5,y:stage.top+stage.height*.5};
+    const cursor=!this.coarse && this.pointer || center;
+    this.tray.update(now,this.view.camera,this.placing?this.ndc(cursor.x,cursor.y):undefined);
+    this.aiming=mixing && !counter.busy && !cup?.left ? this.barTarget(cursor.x,cursor.y) : undefined;
+    counter.highlight(this.aiming?.kind==="bottle" && counter.selected<0?this.aiming.slot:-1);
     const measures = cup?.left ? cup.left / SIPS * MEASURES : mix?.length ?? 0;
-    counter.update(now, dt, mixing, measures, this.mixedColor);
+    counter.update(now,dt,mixing,measures,this.mixedColor,cup?.seal);
+    if (!mixing && this.ledger?.open)this.ledger.close();
     if (this.putButton) {
-      const hidden = !mixing || counter.busy || !cup;
-      if (this.putButton.hidden !== hidden) this.putButton.hidden = hidden;
-    }
-    if (this.barButton) {
-      const title = mixing ? "离开吧台" : this.headingToBar ? "前往中" : "吧台";
-      if (this.barButton.textContent !== title) this.barButton.textContent = title;
+      const hidden=mixing?counter.busy || (!cup && counter.selected<0):!cup;
+      if (this.putButton.hidden!==hidden)this.putButton.hidden=hidden;
+      const label=mixing?(counter.selected>=0?"归瓶":"洗杯"):this.placing?"取消":"放下";
+      if(this.putButton.textContent!==label)this.putButton.textContent=label;
     }
   }
 
@@ -1219,23 +1511,30 @@ export class World {
     if (!el) return;
     const state = this.state, mode = this.view.mode, cup = this.cups[this.me];
     let text = "", active = false;
-    if (state?.night?.step === "peek" && mode === "seat" && !state.night.paused && !state.night.done.includes(this.me)) {
-      text = this.coarse ? "按住桌上的牌查看身份" : "按住桌上的牌或空格查看身份";
-    } else if (mode === "aim") {
-      text = aimed ? `向 ${aimed.name} 开枪` : "拖动瞄准，准星变红后开枪";
+    if (mode === "aim") {
+      text = aimed ? `向 ${aimed.name} 开枪` : "瞄准";
       active = !!aimed && !!this.priv?.canAssassinate;
     } else if (mode === "mix") {
       const counter = this.hall.counter;
-      const bottle = POURS[counter.selected];
-      const count = cup?.mix.length ?? 0;
-      const label = counter.busy ? "倒酒中" : bottle ? bottle.name + " · 倒入杯中" : "选一瓶酒，再点杯子";
-      text = !counter.busy && cup?.left ? "端起酒杯 · 离开吧台" : label + "  " + count + "/" + MEASURES;
-      active = !counter.busy && (!!cup?.left || !!bottle);
-    } else if (state && !state.recovery && !mustSit(state.phase)) {
-      if (mode === "follow" && this.byBar && !cup?.left) text = "调酒";
-      else if (cup?.left && state.phase !== "result") text = `抿一口 · 还剩 ${cup.left} 口`;
-      active = !!text;
-      if (active && !this.coarse) text = "E · " + text;
+      const n=cup?.mix.length??0;
+      const target=this.aiming;
+      const bottle=POURS[counter.selected];
+      if (counter.busy) text="";
+      else if (cup?.left) text=glassName(cup.seal)+"　·　端起";
+      else if (bottle) text=bottle.name+"　"+("●".repeat(n)+"○".repeat(MEASURES-n));
+      else if(target?.kind==="book") text="酒保手记";
+      else if(target?.kind==="bottle")text=POURS[counter.shelves.slots[target.slot].pour].name;
+      else if(cup)text="端起　"+("●".repeat(n)+"○".repeat(MEASURES-n));
+      else text="取空杯";
+      active=!!text;
+    } else if (state && !state.recovery && !mustSit(state.phase) && !this.placing) {
+      const found=!cup && this.withinReach();
+      if (found)text=glassName(found.cup.seal)+" · 拾起";
+      else if (this.nearby) text=actions[this.nearby.kind][Number(this.active(this.nearby.id))];
+      else if (cup?.left && state.phase !== "result") text=glassName(cup.seal)+" · 抿一口";
+      else if (mode==="follow" && this.byBar) text="吧台";
+      active=!!text;
+      if (active && !this.coarse) text="E · "+text;
     }
     if (el.textContent !== text) el.textContent = text;
     if (el instanceof HTMLButtonElement && el.disabled === active) el.disabled = !active;
@@ -1296,6 +1595,8 @@ export class World {
   }
 
   dispose() {
+    this.ledger?.close();
+    this.sound.stopWind();
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     this.keys.abort();
@@ -1305,6 +1606,9 @@ export class World {
     this.host?.parentElement?.removeAttribute("data-world");
     this.host?.replaceChildren();
     const outfits = Array.from(this.wardrobe.values()).flatMap(outfit => Object.values(outfit));
+    this.showdown.dispose();
+    this.ballots.dispose();
+    this.back.dispose();
     this.scene.environment?.dispose();
     disposeAssets(this.scene, this.shade, ...outfits);
     this.scene.traverse(node => { if (node instanceof T.Light && node.shadow) node.shadow.dispose(); });

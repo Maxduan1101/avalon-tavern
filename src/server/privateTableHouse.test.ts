@@ -528,14 +528,49 @@ describe("the room's win and loss tally", () => {
     game.restart();
     const last = game.guests.at(-1)!;
     const name = game.nameOf(last);
+    const total = game.table().players.at(-1)!.record;
     m.leaveRoom(game.code, last.playerId, last.sessionToken);
+    const other = m.createRoom("Different");
+    expect(game.table().players.at(-1)?.record).toBeUndefined();
+    m.leaveRoom(game.code, other.playerId, other.sessionToken);
     const next = m.createRoom(name);
     expect(next.playerId).not.toBe(last.playerId);
-    expect(game.table().players.at(-1)?.record).toBeUndefined();
+    expect(game.table().players.at(-1)?.record).toEqual(total);
     expect(game.table().players[0].record).toBeDefined();
     m.dissolveRoom(game.code, game.host.playerId, game.host.sessionToken);
     const host = m.createRoom(name);
     expect(m.getPublicState(host.roomCode).players[0].record).toBeUndefined();
+  });
+
+  it.each(["leave", "kick", "expire"])("restores only the nickname's score across %s and a reboot", reason => {
+    const game = evilFinale();
+    game.pause();
+    game.shoot(game.the("merlin"));
+    game.restart();
+    const gone = game.guests[0];
+    const name = game.nameOf(gone);
+    const score = game.table().players.find(p => p.id === gone.playerId)!.record;
+    expect(score).toBeDefined();
+    if (reason === "kick") m.kickPlayer(game.code, game.host.playerId, game.host.sessionToken, gone.playerId);
+    else if (reason === "expire") {
+      m.disconnectPlayer(gone.playerId);
+      vi.advanceTimersByTime(300_001);
+    } else m.leaveRoom(game.code, gone.playerId, gone.sessionToken);
+    expect(game.table()).not.toHaveProperty("awayRecords");
+    expect(game.table().players.some(p => p.name === name)).toBe(false);
+    reboot(save(game));
+    game.rejoin(...game.seats.filter(p => p !== gone));
+    const back = m.joinRoom(game.code, " " + name.toUpperCase() + " ");
+    expect(back.playerId).not.toBe(gone.playerId);
+    expect(back.sessionToken).not.toBe(gone.sessionToken);
+    expect(() => game.rejoin(gone)).toThrow();
+    expect(game.table().players.at(-1)).toMatchObject({ record: score, ready: false, isHost: false });
+    expect(game.room().players.at(-1)?.role).toBeNull();
+    expect(save(game).awayRecords).toBeUndefined();
+    expect(() => m.joinRoom(game.code, name)).toThrow("同名");
+    m.leaveRoom(game.code, back.playerId, back.sessionToken);
+    m.joinRoom(game.code, name);
+    expect(game.table().players.at(-1)?.record).toEqual(score);
   });
 
   it.each([false,true])("awards a decided game if the host skips the shot, after reveal=%s", revealed => {

@@ -20,7 +20,12 @@ export interface PlayerInternal {
   servantVariant: ServantVariant | null;
 }
 
+// Bound the dormant score list to keep long-running rooms within the snapshot byte limit.
+export const MAX_AWAY_RECORDS = 1024;
+
 export interface RoomInternal {
+  /** Scores for vacated human seats only. Never part of a player's public or private view. */
+  awayRecords?: { name: string; record: NonNullable<PlayerInternal["record"]> }[];
   tableRules?: import("../shared/tableProfile").TableProfile;
   profiles?: Record<string, import("../shared/tableProfile").TableProfile>;
   /** House rules settled for the current match (table rooms only). */

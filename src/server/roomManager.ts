@@ -30,7 +30,7 @@ import { NightEngine } from "./nightEngine";
 import { RoomSaloon, seatPoint } from "./saloon";
 import type { SceneEcho, SceneOp } from "../shared/saloon";
 import { roomFromSnapshot, type RoomSnapshot, type SavedTimer } from "./infrastructure/roomSnapshot";
-import type { PlayerInternal, RoomInternal, RoomTimerInternal } from "./roomTypes";
+import { MAX_AWAY_RECORDS, type PlayerInternal, type RoomInternal, type RoomTimerInternal } from "./roomTypes";
 import { privatePlayerState, publicRoomState } from "./roomViews";
 import { assassinationOpen, canWithdrawProposal, evaluateMission, evaluateProposalVote, forcedProposalHistory, type ProposalVoteDecision } from "./domain/roomRules";
 import type { JoinResult, RemovedPlayer, SessionSyncResult } from "./domain/roomContracts";
@@ -258,13 +258,20 @@ export class RoomManager {
     if (room.phase !== "lobby") throw new Error("游戏已经开始，不能加入。");
     if (room.players.length >= (room.tableRules?10:room.targetPlayerCount)) throw new Error("房间人数已满。");
     const safeName = this.normalizePlayerName(name);
-    if (room.players.some((player) => player.name.toLocaleLowerCase() === safeName.toLocaleLowerCase())) {
+    const nameKey = safeName.toLocaleLowerCase();
+    if (room.players.some((player) => player.name.toLocaleLowerCase() === nameKey)) {
       throw new Error("房间内已有同名玩家。");
     }
 
     if (room.tableRules && room.players.length >= room.targetPlayerCount) {this.resizeTable(room, room.targetPlayerCount + 1);room.players.forEach(p=>p.ready=p.isAI);}
     const firstInVacant=!!room.tableRules&&!room.players.length;
     const player = this.createPlayer(safeName, firstInVacant, false, room.players.length, avatar);
+    // A nickname can restore a score, never an old session, role or privilege.
+    const scores = room.awayRecords;
+    if (scores) {
+      const i = scores.findIndex(entry => entry.name.toLocaleLowerCase() === nameKey);
+      if (i >= 0) player.record = scores.splice(i, 1)[0].record;
+    }
     if(firstInVacant)room.hostId=player.id;
     room.players.push(player);
     room.idleSince = null;
@@ -546,9 +553,7 @@ export class RoomManager {
 
     const index = room.players.findIndex((player) => player.id === targetId);
     if (index < 0) throw new Error("玩家不存在。");
-    const [removed] = room.players.splice(index, 1);
-    this.playerToRoom.delete(removed.id);
-    room.saloon?.drop(removed.id);
+    const removed = this.releaseLobbySeat(room, index);
     room.players.forEach((player, position) => {
       player.position = position;
     });
@@ -889,12 +894,22 @@ export class RoomManager {
     return expired.length>0;
   }
 
+  private releaseLobbySeat(room: RoomInternal, index: number): PlayerInternal {
+    const [player] = room.players.splice(index, 1);
+    if (!player.isAI && player.record) {
+      const scores = room.awayRecords ??= [];
+      if (scores.length >= MAX_AWAY_RECORDS) scores.shift();
+      scores.push({ name: player.name, record: { ...player.record } });
+    }
+    this.playerToRoom.delete(player.id);
+    room.saloon?.drop(player.id);
+    return player;
+  }
+
   private removeLobbyPlayer(room: RoomInternal, playerId: string, automatic=false): string | null {
     const index = room.players.findIndex((candidate) => candidate.id === playerId);
     if (index < 0) return room.code;
-    room.players.splice(index, 1);
-    this.playerToRoom.delete(playerId);
-    room.saloon?.drop(playerId);
+    this.releaseLobbySeat(room, index);
 
     // AI seats cannot host, so a lobby without any human player is closed.
     if (!room.players.some((candidate) => !candidate.isAI)) {

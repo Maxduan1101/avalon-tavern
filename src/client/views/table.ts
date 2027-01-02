@@ -133,8 +133,8 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
   const outcome = state.recovery ? "" : state.phase === "missionResult" ? renderMissionOutcome(state)
     : state.phase === "proposalResult" ? renderProposalOutcome(state) : "";
   if (outcome && context.flat) return outcome;
-  const usesLocalTeamDraft = state.phase === "team" && state.leaderId === myId;
-  const interactive = (usesLocalTeamDraft && !!privateState?.canPropose) || (state.phase === "assassin" && !!privateState?.canAssassinate);
+  const drafting = state.phase === "team";
+  const interactive = (drafting && state.leaderId === myId && !!privateState?.canPropose) || (state.phase === "assassin" && !!privateState?.canAssassinate);
   const ordered = state.players;
   const count = state.phase === "lobby" ? Math.max(ordered.length, state.targetPlayerCount) : ordered.length;
   const lobbyReady = state.players.length === state.targetPlayerCount && state.players.every(p => p.connected && (p.isHost || p.ready));
@@ -148,7 +148,7 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
   const tableDetail = victoryStrike ? "藏锋者已胜" : state.phase === "lobby" ? `${state.players.length} / ${state.targetPlayerCount} 人` :
     state.phase === "speech" ? latestEntry?.type === "mission" ? `任务 ${latestEntry.quest} 已完成` : "队伍提案被否决" :
     state.phase === "result" ? `${FACTION_NAMES[state.winner ?? "evil"]}获胜` :
-    `任务 ${usesLocalTeamDraft ? pendingQuestIndex + 1 : state.questIndex + 1}`;
+    `任务 ${drafting ? pendingQuestIndex + 1 : state.questIndex + 1}`;
   const playerSeats = Array.from({ length: count }, (_, index) => {
     const player = ordered[index];
     // Every screen sees the same seats, so a walk across the table stays meaningful on a phone.
@@ -160,7 +160,7 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
     if (!player) return `<div class="inn-seat vacant" ${position} aria-label="空座位 ${index + 1}">${chair}</div>`;
     const isLeader = player.id === state.leaderId;
     const isSpeaking = state.phase === "speech" && state.timer?.speakerId === player.id;
-    const isSelected = state.phase === "assassin" ? pendingAssassinTarget === player.id : usesLocalTeamDraft ? pendingTeam.has(player.id) : state.proposal.includes(player.id);
+    const isSelected = state.phase === "assassin" ? pendingAssassinTarget === player.id : drafting ? pendingTeam.has(player.id) : state.proposal.includes(player.id);
     const isReady = state.phase === "lobby" && player.ready;
     const revealed = state.revealedRoles.find((r) => r.playerId === player.id);
     const canSelect = interactive && (state.phase !== "assassin" || player.id !== myId && !revealed);
@@ -223,7 +223,7 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
       <div class="inn-center">
         <div class="table-phase" role="status">${state.recovery ? "等待重连" : phases[state.phase]}</div>
         ${state.night ? "" : timer}
-        <div class="inn-detail">${tableDetail}${usesLocalTeamDraft ? ` · 已选 ${pendingTeam.size}/${(state.tableRules?.sizes[pendingQuestIndex]??getTeamSize(getTargetPlayerCount(state), pendingQuestIndex))} 人` : ""}</div>
+        <div class="inn-detail">${tableDetail}${drafting ? ` · 已选 ${pendingTeam.size}/${(state.tableRules?.sizes[pendingQuestIndex]??getTeamSize(getTargetPlayerCount(state), pendingQuestIndex))} 人` : ""}</div>
         ${renderMissionCards(state)}
       </div>
       ${playerSeats}
@@ -242,7 +242,7 @@ export function renderQuestTrack(context: GameViewContext): string {
 
   const state = publicState!;
   const isLeaderDrafting = state.phase === "team" && state.leaderId === identity?.playerId;
-  const highlightedQuestIndex = isLeaderDrafting ? pendingQuestIndex : state.questIndex;
+  const highlightedQuestIndex = state.phase === "team" ? pendingQuestIndex : state.questIndex;
 
   const markers = Array.from({ length: 5 }, (_, i) => {
     const history = state.history.find((h) => h.type === "mission" && h.quest === i + 1);

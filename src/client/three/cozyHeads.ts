@@ -4,7 +4,7 @@ type Cozy = "moss" | "bun";
 type Point = [number, number, number];
 type Knot = [...Point, number];
 const sides = [-1,1];
-const small = new T.SphereGeometry(1,9,6), round = new T.SphereGeometry(1,16,11), large = new T.SphereGeometry(1,26,18);
+const small = new T.SphereGeometry(1,9,6), round = new T.SphereGeometry(1,16,11), large = new T.SphereGeometry(1,32,23);
 const paints = new Map<number,T.MeshStandardMaterial>();
 const cream = 0xfff6dc, ink = 0x171321, fur = 0x21202b, honey = 0xe4a551, gold = 0xffcf7d, wheat = 0xffde94;
 
@@ -82,7 +82,7 @@ function leaf(g:T.Group, x:number,y:number,z:number, angle:number, length:number
 function gardenHat(head:T.Group) {
   const hat = group(head,0,.247,-.018,-.068);
   const bend = (r:number,c:number,s:number) => .084*s*r+.063*(s*s-c*c)*r*r+.021*Math.sin(c*6)*r;
-  const brim = (color:number, sections:number[][]) => rings(hat,color,40,sections.length,(i,c,s)=>{
+  const brim = (color:number, sections:number[][]) => rings(hat,color,64,sections.length,(i,c,s)=>{
     const [r,h] = sections[i];
     return [c*r,h+bend(r,c,s),s*r*.8];
   });
@@ -90,12 +90,12 @@ function gardenHat(head:T.Group) {
   brim(0x90be49,[[.912,-.01],[.934,-.006],[.937,.01],[.924,.024],[.906,.027]]);
   // The crown is pinched into a shallow valley between two rounded folds.
   const crown = [[.5,-.02],[.481,.1],[.408,.244],[.36,.313],[.31,.345],[.24,.353],[.1,.326],[0,.312]];
-  rings(hat,0x8fc13e,28,crown.length,(i,c,s)=>{
+  rings(hat,0x8fc13e,48,crown.length,(i,c,s)=>{
     const [r,y] = crown[i];
     return [c*r+.037*y,y+.047*c*c*y*3+bend(r,c,s)*Math.max(0,1-3*y),s*r*.905];
   });
   const ribbon = [[.491,.026],[.502,.042],[.476,.138],[.453,.148]];
-  rings(hat,0x904b2b,28,ribbon.length,(i,c,s)=>{
+  rings(hat,0x904b2b,48,ribbon.length,(i,c,s)=>{
     const [r,y] = ribbon[i];
     return [r*c,y+bend(r,c,s)*(1-3*y),r*s*.919];
   });

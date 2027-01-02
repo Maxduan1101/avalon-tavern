@@ -30,22 +30,22 @@ function wash(ctx: Paint, x: number, y: number, rx: number, ry: number, color: s
 // Paint the grain, worn bevels and iron nails once, with a fixed seed so a
 // reconnect never changes the room. One texture is shared by all four walls.
 function boards(ctx: Paint, width: number, height: number, size: number, random: Random) {
-  ctx.fillStyle = "#231318";
+  ctx.fillStyle = "#101925";
   ctx.fillRect(0, 0, width, height);
   for (let y = 0; y < height; y += size) {
     for (let x = -random() * 280; x < width;) {
       const length = 215 + random() * 220;
       const light = random() * 12 + 27;
-      ctx.fillStyle = `hsl(${18 + random() * 8} 42% ${light}%)`;
+      ctx.fillStyle = `hsl(${205 + random() * 10} 16% ${light}%)`;
       ctx.fillRect(x, y, length - 2, size - 2);
-      ctx.fillStyle = "#ffc57e61";
+      ctx.fillStyle = "#c4ddf563";
       ctx.fillRect(x + 1, y, length - 4, 1.5);
-      ctx.fillStyle = "#34141370";
+      ctx.fillStyle = "#0d182878";
       ctx.fillRect(x, y + size - 5, length - 2, 3);
       for (let i = 0; i < 21; i++) {
         const a = x + random() * (length - 24), b = y + 3 + random() * (size - 9);
         const w = Math.min(x + length - a - 3, 20 + random() * 130);
-        ctx.fillStyle = random() > .45 ? "#32110e44" : "#ffce8d34";
+        ctx.fillStyle = random() > .45 ? "#08152150" : "#e6decd30";
         ctx.beginPath();
         ctx.moveTo(a, b);
         ctx.quadraticCurveTo(a + w * .3, b - 3, a + w, b);
@@ -53,7 +53,7 @@ function boards(ctx: Paint, width: number, height: number, size: number, random:
         ctx.fill();
       }
       for (const px of [x + 7, x + length - 9]) {
-        ctx.fillStyle = "#321d18";
+        ctx.fillStyle = "#111d25";
         ctx.fillRect(px, y + 7, 3, 3);
         ctx.fillRect(px, y + size - 12, 3, 3);
       }
@@ -67,31 +67,31 @@ function floorMap(random: Random) {
     boards(ctx, 1536, 1536, 42, random);
     ctx.translate(768, 768);
     ctx.scale(96, 96);
-    ctx.fillStyle = "#210e1691";
+    ctx.fillStyle = "#07152589";
     ctx.fillRect(-8, -8, 16, 16);
     // A pool of lamplight around the players, contact shadow under the table.
-    wash(ctx, 0, 0, 6, 6, "#ffa84e9e");
-    wash(ctx, 0, .1, 3.55, 3.55, "#200e12fa");
+    wash(ctx, 0, 0, 6, 6, "#85b9e04e");
+    wash(ctx, 0, .1, 3.55, 3.55, "#070f19fa");
     for (let i = 0; i < 4; i++) {
-      for (const x of [-3.85, 3.85]) wash(ctx, x, -5.4, 2.15, 2.3, "#ffa138a3");
-      wash(ctx, 0, -6.16, 7, .58, "#140d17ec");
+      for (const x of [-3.85, 3.85]) wash(ctx, x, -5.4, 2.15, 2.3, "#ffab557a");
+      wash(ctx, 0, -6.16, 7, .58, "#091525ec");
       ctx.rotate(pi / 2);
     }
     wash(ctx, 0, 5.36, 2.45, 2.15, "#ff7c22d4");
     // Projected panes of moonlight from the north window.
     ctx.save();
     ctx.transform(1, 0, -.24, 1, 0, -6);
-    wash(ctx, 0, .82, 2.25, 2.8, "#228f9bab");
+    wash(ctx, 0, .82, 2.25, 2.8, "#84b3ed8a");
     for (let row = 0; row < 5; row++) {
-      ctx.fillStyle = `rgba(85,241,230,${.28 - row * .05})`;
+      ctx.fillStyle = `rgba(180,217,250,${.28 - row * .05})`;
       for (let x = -1.28; x < 1.2; x += .64) ctx.fillRect(x, .15 + row * .53, .56, .45);
     }
     ctx.restore();
     for (let i = 0; i < 4; i++) {
       const edge = ctx.createLinearGradient(0, -8, 0, -5.5);
-      edge.addColorStop(0, "#140d15");
-      edge.addColorStop(.56, "#140d1580");
-      edge.addColorStop(1, "#140d1500");
+      edge.addColorStop(0, "#0b1522");
+      edge.addColorStop(.56, "#0b152280");
+      edge.addColorStop(1, "#0b152200");
       ctx.fillStyle = edge;
       ctx.fillRect(-8, -8, 16, 2.5);
       ctx.rotate(pi / 2);
@@ -107,19 +107,19 @@ function moonWindow(random: Random) {
     ctx.lineTo(1, 512);
     ctx.clip();
     const sky = ctx.createLinearGradient(0, 0, 0, 512);
-    sky.addColorStop(0, "#0b283f");
-    sky.addColorStop(.58, "#37b4b8");
-    sky.addColorStop(1, "#61ede0");
+    sky.addColorStop(0, "#132d55");
+    sky.addColorStop(.58, "#669cd3");
+    sky.addColorStop(1, "#b7dafa");
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, 384, 512);
-    wash(ctx, 235, 138, 181, 190, "#bcffedba");
-    ctx.fillStyle = "#edffcd";
+    wash(ctx, 235, 138, 181, 190, "#e0f4ffd2");
+    ctx.fillStyle = "#f6fbff";
     for (let i = 0; i < 65; i++) ctx.fillRect(random() * 384, random() * 290, 2, 2);
     ctx.beginPath();
     ctx.arc(235, 138, 50, 0, 2 * pi);
     ctx.fill();
     for (let layer = 0; layer < 3; layer++) {
-      ctx.fillStyle = ["#267d8a", "#165466", "#0e3544"][layer];
+      ctx.fillStyle = ["#3b6489", "#254561", "#122b42"][layer];
       for (let x = -16; x < 405; x += 9 + random() * 22) {
         const y = 205 + 53 * layer + random() * 110;
         for (let n = 0; n < 9; n++) {
@@ -198,15 +198,16 @@ export function makeInn(): THREE.Group {
     ctx.translate(0, 512);
     ctx.rotate(-pi / 2);
     boards(ctx, 512, 1024, 42, random);
-    ctx.fillStyle = "#180e18ad";
+    ctx.fillStyle = "#0b18278c";
     ctx.fillRect(0, 0, 512, 1024);
-    for (const y of [197, 827]) wash(ctx, 165, y, 170, 135, "#ff8d2db3");
+    wash(ctx, 250, 512, 246, 212, "#84baf071");
+    for (const y of [197, 827]) wash(ctx, 165, y, 170, 135, "#ff9b468c");
   }) });
   const glass = new THREE.MeshBasicMaterial({ map: moonWindow(random), alphaTest: .5 });
   const banner = new THREE.MeshBasicMaterial({ map: pennant(), alphaTest: .5 });
   const soft = texture(128, 128, ctx => wash(ctx, 64, 64, 64, 64, "#fffffffe"));
   const shade = new THREE.MeshBasicMaterial({
-    map: soft, color: 0x110810, transparent: true, opacity: .9, depthWrite: false,
+    map: soft, color: 0x060c16, transparent: true, opacity: .9, depthWrite: false,
   });
   const halo = new THREE.MeshBasicMaterial({
     map: soft,
@@ -261,8 +262,8 @@ export function makeInn(): THREE.Group {
   function shadow(group: THREE.Group, x: number, z: number, w: number, d: number) {
     mesh(group, plane, shade, x, .012, z, w, d).rotation.x = -pi / 2;
   }
-  const brass = 0xd89443, timber = 0x502516, dark = 0x24141a, honey = 0xa25529;
-  mesh(inn, tint(plane, 0x140d15), bright, 0, -.025, 0, 36, 36).rotation.x = -pi / 2;
+  const brass = 0xba9966, timber = 0x3d414a, dark = 0x18202d, honey = 0x746655;
+  mesh(inn, tint(plane, 0x0b1522), bright, 0, -.025, 0, 36, 36).rotation.x = -pi / 2;
   mesh(inn, plane, new THREE.MeshBasicMaterial({ map: floorMap(random) }), 0, 0, 0, 16, 16).rotation.x = -pi / 2;
 
   function lantern(wall: THREE.Group, x: number) {
@@ -290,13 +291,13 @@ export function makeInn(): THREE.Group {
   function barrel(wall: THREE.Group, x: number, z: number, s: number) {
     shadow(wall, x, z, 1.68 * s, 1.52 * s);
     for (const side of [-1, 1]) {
-      const half = round(wall, side === 1 ? 0x9c4d24 : 0x74381e, x, s * (.58 + side * .29), z, .507 * s, .58 * s, bucket);
+      const half = round(wall, side === 1 ? 0x776457 : 0x5c5251, x, s * (.58 + side * .29), z, .507 * s, .58 * s, bucket);
       if (side < 0) half.rotation.x = pi;
-      round(wall, 0x342426, x, s * (.58 + side * .4), z, .48 * s, .109 * s);
-      round(wall, 0x8f5731, x, s * (.594 + side * .431), z, .483 * s, .017 * s);
+      round(wall, 0x242c37, x, s * (.58 + side * .4), z, .48 * s, .109 * s);
+      round(wall, 0x746353, x, s * (.594 + side * .431), z, .483 * s, .017 * s);
     }
     round(wall, dark, x, s * .58, z, .526 * s, .064 * s);
-    round(wall, 0xb16a34, x, s * 1.16, z, .425 * s, .045 * s);
+    round(wall, 0x906e4f, x, s * 1.16, z, .425 * s, .045 * s);
     for (const offset of [-.17, .17]) block(wall, timber, x + offset * s, s * 1.185, z, .018, .014, .71 * s);
   }
 
@@ -334,9 +335,9 @@ export function makeInn(): THREE.Group {
   function windowFrame(wall: THREE.Group, x: number, width: number) {
     const r = width / 2, y = .52, spring = y + width * 5 / 6;
     mesh(wall, plane, glass, x, y + width * 2 / 3, .095, width, width * 4 / 3);
-    block(wall, 0x557371, x, y - .08, .27, width + .65, .16, .52);
-    block(wall, 0x79dfd4, x, y + .009, .18, width - .05, .02, .31, 0, bright);
-    const stone = [0x58413a, 0x615451, 0x514440, 0x6d5543];
+    block(wall, 0x465b73, x, y - .08, .27, width + .65, .16, .52);
+    block(wall, 0x9cccf6, x, y + .009, .18, width - .05, .02, .31, 0, bright);
+    const stone = [0x484956, 0x60636a, 0x424a54, 0x626166];
     for (const side of [-1, 1]) for (let i = 0; i < 5; i++) {
       block(wall, stone[i % 4], x + side * (r + .105), y + (i + .5) * width / 6, .144, .264, width / 6 - .016, .28);
     }
@@ -345,7 +346,7 @@ export function makeInn(): THREE.Group {
       block(wall, stone[i % 4], x + (r + .09) * Math.cos(a), spring + (r + .09) * Math.sin(a),
         .15, pi * (r + .044) / 13, i === 6 ? .41 : .288, .315, a - pi / 2);
     }
-    glow(wall, x, y + .3, .33, width, 0x1e9eaa);
+    glow(wall, x, y + .3, .33, width, 0x589fea);
   }
 
   function hearth(wall: THREE.Group) {
@@ -388,8 +389,8 @@ export function makeInn(): THREE.Group {
     for (const dir of [-1, 1]) {
       for (const x of [1.7, 3.85, 6.09]) {
         block(wall, timber, dir * x, 3, .17, .319, 6, .34);
-        block(wall, 0x894420, dir * x - .118, 3, .34, .034, 5.93, .026);
-        block(wall, 0x331e1e, dir * x, .268, .18, .418, .536, .36);
+        block(wall, 0x5c6067, dir * x - .118, 3, .34, .034, 5.93, .026);
+        block(wall, 0x272b36, dir * x, .268, .18, .418, .536, .36);
         block(wall, brass, dir * x, .55, .18, .404, .05, .372);
       }
       block(wall, timber, dir * 2.36, 3.34, .224, .231, 1.64, .225, -dir * .88);

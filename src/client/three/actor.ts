@@ -17,8 +17,40 @@ const dye: Record<Exclude<Avatar, "ice" | "twin">, [number, number, number]> = {
   shark: [0x21436a,0xe53421,0x528bc4], owl: [0x3e664a,0xfebe49,0xb56732],
   dog: [0x254574,0xe23622,0xe8ac52], goat: [0x285c65,0xc86b26,0x463539],
 };
-const ball = new T.SphereGeometry(1,16,12), gem = new T.OctahedronGeometry(), stud = new T.SphereGeometry(1,9,6), disc = new T.CylinderGeometry(1,1,1,16);
+const ball = new T.SphereGeometry(1,20,14), gem = new T.OctahedronGeometry(), stud = new T.SphereGeometry(1,9,6), disc = new T.CylinderGeometry(1,1,1,24);
 const dark = 0x321e25, gold = 0xffbf48;
+
+// Joint-local coordinates keep the weave fixed to each moving sleeve. Fade
+// individual threads out before they become smaller than two screen pixels.
+const clothFinish = new T.MeshStandardMaterial({ vertexColors: true, roughness: .91 });
+clothFinish.onBeforeCompile = shader => {
+  const threads = "varying vec2 vThreads;\n";
+  shader.vertexShader = threads + shader.vertexShader.replace("#include <begin_vertex>", `
+    #include <begin_vertex>
+    vThreads = vec2(position.x + .72 * position.z + .21 * position.y,
+                    position.y - .18 * position.x + .13 * position.z) * vec2(37., 44.);
+  `);
+  shader.fragmentShader = threads + shader.fragmentShader.replace("#include <color_fragment>", `
+    #include <color_fragment>
+    vec2 threadVisibility = 1. - smoothstep(vec2(.17), vec2(.49), fwidth(vThreads));
+    vec2 weave = .5 - abs(fract(vThreads) * 2. - 1.);
+    diffuseColor.rgb *= 1. + .12 * dot(weave, threadVisibility);
+  `);
+};
+
+// A soft upper edge separates dark locks and fur from the night sky. The
+// lower face and lighter complexions keep the existing room lighting.
+const headFinish = new T.MeshStandardMaterial({ vertexColors: true, roughness: .79 });
+headFinish.onBeforeCompile = shader => {
+  shader.fragmentShader = shader.fragmentShader.replace("#include <opaque_fragment>", `
+    float grazing = 1. - saturate(dot(normal, geometryViewDir));
+    float darkFibre = 1. - smoothstep(.015, .13, max3(diffuseColor.rgb));
+    float moon = smoothstep(-.45, .65, normal.y);
+    outgoingLight += vec3(.024, .049, .088) * darkFibre * grazing * grazing * (.24 + .76 * moon);
+    #include <opaque_fragment>
+  `);
+};
+
 function part(g:T.Group, color:number, x:number,y:number,z:number, w:number,h:number,d:number, shape:T.BufferGeometry=ball) {
   const p = new T.Mesh(shape,new T.MeshStandardMaterial({color,metalness:color===gold?.35:0}));
   p.scale.set(w,h,d);
@@ -27,6 +59,9 @@ function part(g:T.Group, color:number, x:number,y:number,z:number, w:number,h:nu
   return p;
 }
 
+
+/** Table manners layered over the ordinary walk/sit animation. */
+export type TablePose = "bow" | "raise" | "card" | "drink" | "gun" | "slump";
 
 function body(avatar: Exclude<Avatar, "ice" | "twin">) {
   const [cloth,trim,fur] = dye[avatar];
@@ -107,14 +142,16 @@ export function costume(avatar:Avatar) {
     part.blink || part.wiggle || part.eye || part.mouth || part.ponytail);
   for (const joint of joints) {
     head.remove(joint);
-    batch(joint as T.Group);
+    batch(joint as T.Group, true, joint.userData.wiggle || joint.userData.ponytail ? headFinish : undefined);
     joint.userData.rest = joint.rotation.z;
   }
-  batch(head);
+  batch(head, true, headFinish);
   for (const joint of joints) head.add(joint);
-  for (const part of [outfit.coat, outfit.sleeve, outfit.leftSleeve, outfit.hand, outfit.thigh, outfit.boot]) {
-    if (part) batch(part);
+  for (const part of [outfit.coat, outfit.sleeve, outfit.leftSleeve, outfit.thigh]) {
+    if (part) batch(part, true, clothFinish);
   }
+  batch(outfit.hand);
+  batch(outfit.boot);
   return { head, tail:makeTail(avatar), ...outfit };
 }
 
@@ -128,12 +165,21 @@ export class Actor {
   private look=0;
   private lastJump=0;
   private landing=0;
-  private limbs: {s:number; arm:T.Group; paw:T.Group; leg:T.Group; foot:T.Group}[] = [];
+  private limbs: {s:number; arm:T.Group; shoulder:T.Vector3; paw:T.Group; leg:T.Group; foot:T.Group}[] = [];
   private bubbles:T.Mesh<T.SphereGeometry,T.MeshBasicMaterial>[]=[];
   private action?:Gesture;
   private started = -10000;
   private angle = 0;
   private stride = 0;
+  private style?: TablePose;
+  carrying = false;
+  sip = 0;
+  /** Track the mitten in world space, keeping the glass upright as the wrist rotates. */
+  grip(position: T.Vector3) {
+    const paw = this.limbs[1].paw;
+    return paw.localToWorld(position.set(0,-.426,.086));
+  }
+  private pose: Record<TablePose, number> = { bow: 0, raise: 0, card: 0, drink: 0, gun: 0, slump: 0 };
 
   constructor(outfit:ReturnType<typeof costume>) {
     this.root.add(this.chest);
@@ -162,7 +208,7 @@ export class Actor {
       leg.add(foot);
       this.root.add(leg);
       this.chest.add(arm);
-      this.limbs.push({s,arm,paw,leg,foot});
+      this.limbs.push({s,arm,shoulder:arm.position.clone(),paw,leg,foot});
     }
     for (let i=0;i<6;i++) {
       const puff=new T.Mesh(ball,new T.MeshBasicMaterial({color:i%2?0xc7ed5a:0x90d24a,transparent:true,depthWrite:false}));
@@ -176,8 +222,23 @@ export class Actor {
     this.started=now;
   }
 
-  animate(now:number,dt:number,idx:number,seated:boolean,yaw:number,speed:number,jump:number,interest:number,dash=0) {
+  /** Which table manner the actor should hold. Only one at a time; transitions blend. */
+  manner(style?: TablePose) {
+    this.style = style;
+  }
+
+  animate(now:number,dt:number,idx:number,seated:boolean,yaw:number,speed:number,jump:number,interest:number) {
     const t=now*.001, phase=t*2.6+idx*2.7, age=(now-this.started)*.001;
+    for (const key of Object.keys(this.pose) as TablePose[]) {
+      if (key === "drink" && !this.style) {
+        // The sip already eases in and out. A second filter makes the wrist lag behind the rim.
+        this.pose.drink = this.sip;
+        continue;
+      }
+      const want = this.style === key ? 1 : 0;
+      this.pose[key] += (want - this.pose[key]) * (1 - Math.exp(-dt * 7));
+    }
+    const mannerBow = this.pose.bow, mannerCard = this.pose.card, mannerDrink = this.pose.drink, mannerGun = this.pose.gun, mannerSlump = this.pose.slump;
     const active=Math.max(0, Math.min(1,age*6,(1.48-age)*5));
     const gas=this.action==="fart"?active:0;
     const toss=this.action==="dice"?active:0;
@@ -186,8 +247,7 @@ export class Actor {
     this.look=T.MathUtils.lerp(this.look,interest,1-Math.exp(-dt*9));
 
     const run=seated?0:T.MathUtils.clamp(speed,0,1);
-    const sprint=seated?0:T.MathUtils.clamp(dash,0,1);
-    this.stride += dt*run*(14.8+6.2*sprint)*(1-.76*jump);
+    this.stride += dt*run*14.8*(1-.76*jump);
     const step=Math.sin(this.stride), pass=Math.cos(this.stride);
     const sit=seated?1-jump:0;
     // Keep the same knee in front throughout the arc. A short bend absorbs touchdown.
@@ -198,17 +258,19 @@ export class Actor {
     const bend=seated?0:impact;
     const drive=run*(1-jump)*(1-.65*bend);
     this.lastJump=jump;
-    const lean=.103*run+.266*sprint+.086*jump+.125*impact;
-    const roll=gas*.2+Math.sin(phase)*.023+step*drive*(.046+.028*sprint)-this.lead*.05*jump;
-    this.chest.rotation.set(lean+gas*.264,step*drive*(.085+.061*sprint),roll,"YXZ");
+    const lean=.103*run+.086*jump+.125*impact;
+    const roll=gas*.2+Math.sin(phase)*.023+step*drive*.046-this.lead*.05*jump;
+    const fold = mannerBow * 1.02 + mannerSlump * 1.35;
+    this.chest.rotation.set(lean+gas*.264+fold+.14*mannerGun,step*drive*.085,roll,"YXZ");
     const phone=this.head.name==="phone", cuddle=this.head.name==="bun";
     const plush=this.head.name==="ice";
     const miku=this.head.name==="twin";
     const tilt=miku ? -.114 : plush ? -.082 : phone ? .17 : cuddle ? -.08 : this.head.name==="moss" ? -.038 : -.20;
     this.head.rotation.set(
-      tilt-.11*this.look+.046*Math.cos(phase)-lean*.73-.29*rise+.076*impact,
-      .17*Math.sin(phase*.62)*(1-.74*run)-.1*step*drive,
-      (miku ? -.008-.105*toss : plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4,
+      tilt-.11*this.look+.046*Math.cos(phase)-lean*.73-.29*rise+.076*impact
+        +mannerBow * .62 - mannerCard * .1 + mannerDrink * -.105 + mannerGun * -.22 + mannerSlump * .55,
+      .17*Math.sin(phase*.62)*(1-.74*run)*(1-mannerDrink)+.10*mannerDrink-.1*step*drive - mannerCard * .08 - mannerSlump * .5,
+      (miku ? -.008-.105*toss : plush ? .019 : 0)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4 - mannerSlump * .3,
     );
     const blink=Math.abs(((t+.67*idx)%(3.9+.23*(idx%5)))-.8);
     const wink=miku && (jump>.48 || toss>.74);
@@ -218,19 +280,19 @@ export class Actor {
         joint.visible=shut===joint.userData.closed;
       }
       if(joint.userData.mouth) joint.visible=joint.userData.mouth===(wink ? "laugh" : "smile");
-      if(joint.userData.ponytail) animateHair(joint,dt,phase,run,sprint,jump,rise,impact,sit,this.head.rotation);
+      if(joint.userData.ponytail) animateHair(joint,dt,phase,run,jump,rise,impact,sit,this.head.rotation);
       if(joint.userData.blink) joint.scale.y=Math.min(1,.05+blink*10);
       if(joint.userData.wiggle) joint.rotation.z=joint.userData.rest+Math.sign(joint.position.x||1)*(
-        .041*Math.sin(phase)+.16*jump+.19*rise+(.13+.08*sprint)*drive*pass-.14*impact);
+        .041*Math.sin(phase)+.16*jump+.19*rise+.13*drive*pass-.14*impact);
     }
 
     let reach=0;
-    for(const {s,arm,paw,leg,foot} of this.limbs) {
+    for(const {s,arm,shoulder,paw,leg,foot} of this.limbs) {
       const swing=s*step*drive, recovery=drive*Math.max(0,-s*pass);
       const front=s===this.lead;
-      leg.rotation.x=-(plush ? 1.535 : 1.45)*sit+(.565+.258*sprint)*swing-.38*recovery-.84*bend
-        +jump*(front?-1.12:.12+.19*sprint);
-      foot.rotation.x=(plush ? .018 : 1.4)*sit+.12*drive+(.92+.29*sprint)*recovery+1.46*bend
+      leg.rotation.x=-(plush ? 1.535 : 1.45)*sit+.565*swing-.38*recovery-.84*bend
+        +jump*(front?-1.12:.12);
+      foot.rotation.x=(plush ? .018 : 1.4)*sit+.12*drive+.92*recovery+1.46*bend
         +jump*(front?.68:1.02);
       // Project the boot sole onto the ground, including its rounded toe. This
       // also lets the hips sink naturally as both knees flex on landing.
@@ -242,10 +304,10 @@ export class Actor {
         : shin + .422*c + .072*sn + Math.hypot(.057*c, .248*sn));
 
       const fling=s===-1?toss*Math.sin(Math.min(1,age*1.55)*Math.PI)*(miku?1-jump:1):0;
-      paw.rotation.x=-.18-drive*(.45+.36*sprint)-jump*.19-fling*.74;
+      paw.rotation.x=-.18-drive*.45-jump*.19-fling*.74;
       paw.rotation.z=s*(.06+.11*drive);
       arm.rotation.order="YXZ";
-      arm.rotation.x=-.22-sit*1.2+.29*drive-(.68+.33*sprint)*swing+jump*(front?.63:-.55)-fling*.96;
+      arm.rotation.x=-.22-sit*1.2+.29*drive-.68*swing+jump*(front?.63:-.55)-fling*.96;
       arm.rotation.z=s*(.218+jump*.43+.085*drive+.14*this.look);
       // The plush sits with its feet pointing forward and hands resting by the skirt.
       if (plush) {
@@ -262,15 +324,34 @@ export class Actor {
         const fold=this.skirt?.morphTargetInfluences;
         if(fold) fold[s<0?0:1]=T.MathUtils.smoothstep(lean-leg.rotation.x,.214,1.45)*(.89-.135*sit);
       }
+      if (s === 1 && this.carrying && !seated) {
+        arm.rotation.x = -1.59 + .055*swing;
+        arm.rotation.z = .37;
+        paw.rotation.x = -.24;
+      }
+      // Table manners: both hands up to hold the card, one hand bending to the glass, the right arm out with the gun.
+      if (s === 1) {
+        // Bring the shoulder forward and across the chest as the cup meets the mouth.
+        arm.position.set(shoulder.x-.064*mannerDrink,shoulder.y+.064*mannerDrink,.18*mannerDrink);
+        arm.rotation.y = -.39 * mannerDrink;
+        arm.rotation.x = T.MathUtils.lerp(arm.rotation.x, -1.88, mannerDrink) - mannerCard * 1.02 - mannerGun * 1.28;
+        arm.rotation.z = T.MathUtils.lerp(arm.rotation.z, -.085, mannerDrink) - mannerCard * .34 - mannerGun * .06;
+        paw.rotation.x = T.MathUtils.lerp(paw.rotation.x, -.21, mannerDrink) - mannerCard * .5 - mannerGun * .1;
+      } else {
+        arm.rotation.x += -mannerCard * 1.02 - mannerGun * 1.1;
+        arm.rotation.z += mannerCard * .34;
+        paw.rotation.x += -mannerCard * .5;
+      }
+      if (mannerSlump > .01) { arm.rotation.x += mannerSlump * (.1 + s * .05); arm.rotation.z += s * mannerSlump * .1; }
       // Leave one hand on the phone or cushion even when throwing a die.
-      if (phone || cuddle) {
+      if ((phone || cuddle) && !(s === 1 && this.carrying)) {
         arm.rotation.x = T.MathUtils.lerp(phone ? -1.6 : -1.69,arm.rotation.x,fling);
         arm.rotation.z = T.MathUtils.lerp(-s*(phone ? .38 : .42),arm.rotation.z,fling);
         paw.rotation.x = T.MathUtils.lerp(phone ? -.25 : -.09,paw.rotation.x,fling);
         paw.rotation.z *= fling;
       }
     }
-    const bounce=drive*step*step*(.068+.04*sprint);
+    const bounce=drive*step*step*.068;
     const hips=seated?0:Math.max(bounce-.082*bend,(reach-.799)*(1-jump));
     for(const {leg} of this.limbs) leg.position.y=.793+hips-(plush ? .126 : miku ? .084 : 0)*sit;
     // Rotate about the belt, keeping the waist connected to the legs at full tilt.
@@ -278,7 +359,7 @@ export class Actor {
     this.chest.position.y+=.8+hips+Math.sin(phase)*.023-.049*impact;
     this.tail.visible=!seated;
     this.tail.position.y=.862+hips;
-    this.tail.rotation.set(.14*Math.sin(phase*1.85)+.25*jump-.23*sprint-.12*impact,
+    this.tail.rotation.set(.14*Math.sin(phase*1.85)+.25*jump-.12*impact,
       .42*Math.sin(phase*1.74)+.38*drive*step,0);
     this.bubbles.forEach((p,i)=>{
       const u=(age-.078*i)/1.03;

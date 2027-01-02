@@ -3,8 +3,8 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 
 const TAU = Math.PI * 2;
 const feltY = 1.14;
-const walnut = 0x793d21, oak = 0xab5c2b, darkWood = 0x442016, red = 0xae3133;
-const brass = 0xe7a34a, gilt = 0xffda7b, bronze = 0x945325, ivory = 0xffe3ab;
+const walnut = 0x504647, oak = 0x837063, darkWood = 0x2d2731, red = 0xae3133;
+const brass = 0xc6995f, gilt = 0xf2d5a1, bronze = 0x805d3f, ivory = 0xffe3ab;
 const finishes = new Map<number, THREE.MeshStandardMaterial>();
 type Finish = number | THREE.MeshStandardMaterial;
 function finish(color: Finish) {
@@ -70,19 +70,19 @@ function clothAndWalnut() {
   let seed = 13;
   const random = () => ((seed = seed * 16807 % 2147483647) / 2147483647);
   const cloth = ctx.createRadialGradient(0, 0, .4, 0, 0, 2.72);
-  cloth.addColorStop(0, "#167573");
-  cloth.addColorStop(.68, "#08635e");
-  cloth.addColorStop(.93, "#035250");
-  cloth.addColorStop(1, "#012e33");
+  cloth.addColorStop(0, "#285d72");
+  cloth.addColorStop(.68, "#1d485c");
+  cloth.addColorStop(.93, "#14344c");
+  cloth.addColorStop(1, "#08192b");
   ctx.fillStyle = cloth;
   ctx.fillRect(-3, -3, 6, 6);
-  const gold = "#e5b958";
+  const gold = "#c8aa75";
   circle(2.47, .014, gold);
   circle(2.525, .025, gold);
   for (let j = 0; j < 12; j++) {
     ctx.rotate(TAU / 12);
     diamond(0, 2.475, .091, .13, gold);
-    diamond(0, 2.475, .038, .061, "#175850");
+    diamond(0, 2.475, .038, .061, "#183d4d");
     for (const side of [-1, 1]) {
       ctx.save();
       ctx.scale(side, 1);
@@ -123,7 +123,7 @@ function clothAndWalnut() {
   ctx.restore();
 
   // Each rim segment has its own grain direction, edge highlights and dark mortise.
-  circle(2.84, .36, "#542815");
+  circle(2.84, .36, "#302e37");
   for (let i = 0; i < 16; i++) {
     ctx.save();
     ctx.rotate(i * TAU / 16);
@@ -132,12 +132,12 @@ function clothAndWalnut() {
     ctx.arc(0, 0, 2.67, TAU / 16 - .006, .006, true);
     ctx.closePath();
     ctx.clip();
-    ctx.fillStyle = i % 2 ? "#a45a2c" : "#955027";
+    ctx.fillStyle = i % 2 ? "#807067" : "#72615a";
     ctx.fillRect(2, 0, 1.1, 1.2);
     for (let j = 0; j < 55; j++) {
       const r = 2.68 + random() * .31;
       ctx.lineWidth = .004 + .008 * random();
-      ctx.strokeStyle = random() < .45 ? "#4517064d" : "#ffd89038";
+      ctx.strokeStyle = random() < .45 ? "#1c111d58" : "#efdfca30";
       ctx.beginPath();
       ctx.moveTo(r, 0);
       ctx.quadraticCurveTo(r + .05 * random(), .56, r - .22 + .05 * random(), 1.15);
@@ -145,8 +145,8 @@ function clothAndWalnut() {
     }
     ctx.restore();
   }
-  circle(2.711, .012, "#ffc565");
-  circle(2.967, .01, "#f3b95c");
+  circle(2.711, .012, "#d5b788");
+  circle(2.967, .01, "#cbaf83");
 
   function patch(x: number, z: number, w: number, d: number, color: string) {
     ctx.save();
@@ -159,8 +159,8 @@ function clothAndWalnut() {
     ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
   }
-  patch(-2, -.9, .79, .79, "#ffc048af");
-  patch(-2, -.9, .37, .32, "#170800d8");
+  patch(-2.29, -.84, .79, .79, "#ffc27172");
+  patch(-2.29, -.84, .37, .32, "#170800d8");
   patch(2.11, .23, .46, .39, "#100505d0");
   patch(-1.79, 1.21, .61, .47, "#0a0906bf");
   patch(-1.16, 1.84, .43, .21, "#170900ac");
@@ -175,11 +175,11 @@ function clothAndWalnut() {
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.anisotropy = 4;
-  return new THREE.MeshStandardMaterial({ map, roughness: .86 });
+  return new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: .026, roughness: .86 });
 }
 
 function makeCandle(table: THREE.Group) {
-  const stand = group(table, -2, feltY, -.9);
+  const stand = group(table, -2.29, feltY, -.84);
   drum(stand, bronze, .03, .06, .245, .21);
   drum(stand, brass, .068, .039, .26, .245);
   drum(stand, bronze, .088, .01, .222);
@@ -203,7 +203,7 @@ function makeTankard(table: THREE.Group) {
   drum(mug, walnut, .26, .52, .213, .247, 14);
   for (let i = 0; i < 14; i++) {
     const stave = group(mug, 0, 0, 0, i * TAU / 14);
-    box(stave, i % 2 ? oak : 0x904321, 0, .26, .228, .092, .43, .018).rotation.x = -.064;
+    box(stave, i % 2 ? oak : 0x755743, 0, .26, .228, .092, .43, .018).rotation.x = -.064;
   }
   for (const [height, r] of [[.056, .261], [.478, .233]]) {
     drum(mug, brass, height, .09, r, r + .004, 16);

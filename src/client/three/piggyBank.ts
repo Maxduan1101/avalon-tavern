@@ -1,14 +1,8 @@
 import * as T from "three";
 import type { PlayerPublic } from "../../shared/game";
-import type { Avatar } from "../../shared/tavern";
 import { batch } from "./batch";
 import { joint, oval, part } from "./snowHeads";
 
-/** The middle of each hat, between ears, in head-local coordinates. */
-const perch: Record<Avatar, number> = {
-  pig:.58, fox:.78, dog:.73, goat:.78, rabbit:.91, shark:.77,
-  moss: .787, kid: .95, phone: .78, bun: 1.019, ice: .64, penguin: .94, snowcat: .54, rose: .68, blush: .732,
-};
 const maxTiers = 3;
 const ink = 0x411f2b;
 const bead = new T.SphereGeometry(1, 7, 5);
@@ -62,7 +56,7 @@ function pig(win: boolean) {
   return herd;
 }
 
-type Guest = { avatar: Avatar; actor: { root: T.Group } };
+type Guest = { actor: { root: T.Group; trophyPosition(out: T.Vector3): T.Vector3 | undefined } };
 
 /** All the seats combined cost at most two draws. Exact tallies stay in the ledger. */
 export class PiggyBank {
@@ -83,8 +77,8 @@ export class PiggyBank {
     for (const { id, record, position } of players) {
       const guest = guests.get(id);
       if (!record || !guest?.actor.root.visible) continue;
-      const head = guest.actor.root.getObjectByName(guest.avatar)!;
-      const base = head.localToWorld(this.anchor.set(0, perch[guest.avatar], 0));
+      const base = guest.actor.trophyPosition(this.anchor);
+      if (!base || !Number.isFinite(base.x + base.y + base.z)) continue;
       // Close neighbours can be directly below the toolbar. Fit the whole stack
       // between their hat and the controls, without moving the bottom pair.
       const screen = this.projected.copy(base).project(camera);

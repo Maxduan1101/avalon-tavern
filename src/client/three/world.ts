@@ -12,7 +12,7 @@ import { FLIGHT_HEIGHT, WALK_SPEED, HOP_MS, JUMP_HEIGHT, underfoot } from "../..
 import { DrinkAura } from "./drinkAura";
 import { blend, type DrinkEffects, MEASURES, POURS, SIPS } from "../../shared/drinks";
 import { SCENE_COOLDOWN_MS, SIP_COOLDOWN_MS, type CupState, type SceneEcho, type SceneOp } from "../../shared/saloon";
-import type { Flame } from "../../shared/night";
+import { candleSignals, makeCandle } from "./candles";
 import type { TavernAction, TavernSound } from "../tavernSound";
 import type { TavernMotion } from "../tavernMotion";
 import { Actor, costume, type TablePose } from "./actor";
@@ -87,7 +87,6 @@ type Guest = {
   examinedAt?: number;
 };
 
-const FLAME_HEX: Record<Flame, number> = { red: 0xd8452f, blue: 0x4b9fe0, gold: 0xe9b949 };
 const LIFT_MS = 760;
 const NECK_KEY = "avalon-neck-movement";
 const actions: Record<Fixture["kind"], [string,string]> = {
@@ -157,7 +156,7 @@ export class World {
   private delivery?: DealRound;
 
   // Ritual, revolver and props
-  private flames = new Map<string, T.Mesh>();
+  private flames = new Map<string, T.Sprite>();
   private gun: T.Group;
   private gunBody = this.makeGun();
   private gunRequested = false;
@@ -218,7 +217,7 @@ export class World {
     this.scene.add(this.trail.root, this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
     this.gun.visible = false;
     this.view = new View();
-    this.view.canLook=()=>this.atChair() && !this.ledger?.open && !document.querySelector("dialog[open],.modal-overlay,.game-result-overlay");
+    this.view.canLook=()=>this.atChair() && !this.view.drafting && !this.ledger?.open && !document.querySelector("dialog[open],.modal-overlay,.game-result-overlay");
     this.view.canWalk=()=>this.motionRef.roaming;
     this.view.onTap=(x,y)=>this.tap(x,y);
     this.view.onFloor = (x, z) => {
@@ -530,6 +529,7 @@ export class World {
       }
       if (data.state && mustSit(data.state.phase)) this.headingToBar = false;
     }
+    this.buildFlames(data.selected ?? []);
     this.applyPhase();
     element.toggleAttribute("data-shot", !!this.shot);
     this.draw(performance.now());
@@ -619,7 +619,6 @@ export class World {
     }
     this.holder = holder;
     this.stage?.toggleAttribute("data-watch-gun", !!holder && holder !== me);
-    this.buildFlames(state, priv);
     this.updateNightManners();
 
     // The shot plays once when the result arrives.
@@ -632,24 +631,24 @@ export class World {
     else if (this.crosshair) this.crosshair.hidden = true;
   }
 
-  private buildFlames(state: PublicRoomState | undefined, priv: PrivatePlayerState | null | undefined) {
-    const want = new Map<string, Flame>();
-    if (state?.night && priv?.night?.lit?.length && priv.night.flame) for (const id of priv.night.lit) if (id !== this.me) want.set(id, priv.night.flame);
-    for (const [id, mesh] of this.flames) if (!want.has(id)) { mesh.removeFromParent(); disposeAssets(mesh); this.flames.delete(id); }
-    for (const [id, flame] of want) {
-      let mesh = this.flames.get(id);
-      if (!mesh) {
-        mesh = new T.Mesh(new T.OctahedronGeometry(.085), new T.MeshBasicMaterial({ color: FLAME_HEX[flame], transparent: true, opacity: .95 }));
-        this.flames.set(id, mesh);
-        this.scene.add(mesh);
-      }
-      (mesh.material as T.MeshBasicMaterial).color.setHex(FLAME_HEX[flame]);
+  private buildFlames(draft: readonly string[]) {
+    const want = candleSignals(this.state, this.priv?.night, this.me, draft);
+    for (const [id, sprite] of this.flames) {
+      if (sprite.name === want.get(id)) continue;
+      sprite.removeFromParent();
+      disposeAssets(sprite);
+      this.flames.delete(id);
+    }
+    for (const [id, kind] of want) {
       const guest = this.guests.get(id);
-      if (guest) {
-        const r = TABLE.radius - .53;
-        mesh.position.set(r * Math.sin(guest.angle), TABLE.top + .34, -r * Math.cos(guest.angle));
+      if (!guest) continue;
+      const sprite = this.flames.get(id) ?? makeCandle(kind);
+      if (!sprite.parent) {
+        this.flames.set(id, sprite);
+        this.scene.add(sprite);
       }
-      mesh.visible = true;
+      const r = TABLE.radius - (kind === "team" ? .22 : .53);
+      sprite.position.set(r * Math.sin(guest.angle), TABLE.top + .02, -r * Math.cos(guest.angle));
     }
   }
 
@@ -709,7 +708,7 @@ export class World {
     const camera = this.view.camera;
     if (!shot) {
       if (this.holderWatching()) {
-        shotCamera(camera, shooter, undefined, 0, this.width, this.height);
+        shotCamera(camera, shooter, undefined, 0, this.width, this.height, this.view.shotOrbit);
       }
       return;
     }
@@ -717,7 +716,7 @@ export class World {
     const victim = this.guests.get(shot.victim);
     if (!victim) return;
     const close = this.reduced ? 0 : T.MathUtils.smoothstep(age - shot.impact, 260, 1370);
-    shotCamera(camera, shooter, victim, close, this.width, this.height);
+    shotCamera(camera, shooter, victim, close, this.width, this.height, this.view.shotOrbit);
     if (age >= shot.impact) {
       victim.actor.manner("slump");
       if (!shot.struck) {
@@ -1431,16 +1430,16 @@ export class World {
       if (show) this.trophies.update(this.state?.players ?? [], this.guests, camera, this.reduced ? 0 : now, ceiling);
     }
 
-    // Flames burn and fade.
     for (const [id, flame] of this.flames) {
       const guest = this.guests.get(id);
-      const visible = !!(this.state?.night && this.priv?.night?.lit?.includes(id) && guest);
-      flame.visible = visible;
-      if (!visible || !guest) continue;
-      const phase = Math.sin(now * .008 + guest.angle * 3);
-      flame.scale.setScalar(.85 + .2 * phase);
-      flame.position.y = TABLE.top + .34 + Math.sin(now * .004 + guest.angle * 2) * .03;
-      flame.rotation.y = now * .002;
+      const draft = flame.name === "team";
+      flame.visible = !!guest && !this.view.peek && !this.view.roomView && this.view.mode !== "mix";
+      if (!flame.visible || !guest) continue;
+      const pulse = this.reduced ? 0 : Math.sin(now * .007 + guest.angle * 3);
+      const focal = this.height * .5 * camera.projectionMatrix.elements[5];
+      const distance = camera.position.distanceTo(flame.position);
+      const size = clamp((draft ? 54 : 76) * distance / focal, .49, 1.56);
+      flame.scale.set(size, size * (1 + .045 * pulse), 1);
     }
 
     const aimed = this.view.mode === "aim" ? this.aimTarget() : null;
@@ -1502,7 +1501,10 @@ export class World {
       seat.style.setProperty("--label-x", Math.round(labelX) + "px");
       seat.style.setProperty("--label-y", Math.round(above ? Math.max(66,offsetY - tagY.y * this.height * .5) - sy : offsetY - tagY.y * this.height * .5 - sy + 5 + stagger) + "px");
       seat.classList.toggle("is-aimed", aimed?.id === id);
-      seat.classList.toggle("is-lit", !!this.flames.get(id)?.visible);
+      const candle = this.flames.get(id);
+      if (candle?.visible) {
+        if (seat.dataset.candle !== candle.name) seat.dataset.candle = candle.name;
+      } else if (seat.dataset.candle) delete seat.dataset.candle;
     });
     this.gpu.render(this.scene, camera);
   }

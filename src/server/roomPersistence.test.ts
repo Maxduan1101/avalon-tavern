@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -65,6 +65,55 @@ afterEach(() => {
 });
 
 describe("Private transactional room storage", () => {
+  it("seeds once, combines matching names across rooms and keeps the hats local", () => {
+    writeFileSync(join(directory, "leaderboard.seed.json"), JSON.stringify([
+      { name: " HOST ", avatar: "penguin", wins: 8, losses: 2 },
+    ]));
+    const rooms = manager(), persistence = new RoomPersistence(rooms, new Map(), open());
+    let wins = 8, losses = 2;
+    for (let n = 0; n < 2; n++) {
+      const { players, code, room } = game(rooms);
+      expect(room.players[0].record?.wins ?? 0).toBe(0);
+      expect(room.players[0].record?.losses ?? 0).toBe(0);
+      for (let i = 0; i < 3; i++) {
+        passMission(rooms, players, code);
+        while (room.phase === "speech") {
+          const speaker = players.find(p => p.playerId === rooms.getPublicState(code).timer?.speakerId)!;
+          rooms.endSpeech(code, speaker.playerId, speaker.sessionToken);
+        }
+      }
+      const killer = room.players.find(p => p.role === "assassin")!;
+      rooms.chooseAssassinTarget(code, killer.id, killer.sessionToken, room.players.find(p => p.role === "merlin")!.id);
+      const record = room.players[0].record!;
+      expect(record.wins + record.losses).toBe(1);
+      wins += record.wins;
+      losses += record.losses;
+      persistence.commit([code], {
+        owner: "b".repeat(64), requestId: "r_" + String(n).repeat(32), event: "assassin:choose",
+        fingerprint: "a".repeat(64), expiresAt: Date.now() + 60000, result: { ok: true },
+      });
+      persistence.save(code);
+      expect(persistence.leaderboard(0).entries[0]).toMatchObject({ name: "HOST", rank: 1, wins, losses });
+    }
+    persistence.close();
+    const restored = new RoomPersistence(manager(), new Map(), open());
+    expect(restored.leaderboard(0).entries).toHaveLength(5);
+    expect(restored.leaderboard(0).entries[0]).toMatchObject({ name: "HOST", rank: 1, wins, losses });
+    restored.close();
+  });
+
+  it("orders the board by wins then fewer losses and keeps tied ranks across pages", () => {
+    const seed = Array.from({ length: 21 }, (_, i) => ({ name: "Guest" + i, avatar: "penguin", wins: 3, losses: i ? 2 : 1 }));
+    writeFileSync(join(directory, "leaderboard.seed.json"), JSON.stringify(seed));
+    const store = open(), first = store.leaderboard(0), last = store.leaderboard(1);
+    expect(first.more).toBe(true);
+    expect(first.entries[0]).toEqual({ ...seed[0], rank: 1 });
+    expect(first.entries[1].rank).toBe(2);
+    expect(last.more).toBe(false);
+    expect(last.entries[0].rank).toBe(2);
+    expect(new Set([...first.entries, ...last.entries].map(row => row.name)).size).toBe(21);
+  });
+
   it("restores drink effects across reconnect and restart, leaving glassware and lighting behind", () => {
     const rooms = manager();
     const persistence = new RoomPersistence(rooms, new Map(), open());
@@ -174,7 +223,9 @@ describe("Private transactional room storage", () => {
     const original = snapshotRoom(rooms.getRoom(host.roomCode)!, null); store.save(original);
     const receipt: CommandReceipt = { owner: "a".repeat(64), requestId: `r_${"b".repeat(32)}`, fingerprint: "c".repeat(64), event: "room:setPlayerCount", expiresAt: Date.now() + 600000, result: { ok: true } };
     (store as unknown as { db: DatabaseSync }).db.exec("CREATE TRIGGER reject_receipts BEFORE INSERT ON commands BEGIN SELECT RAISE(ABORT,'test failure'); END");
-    expect(() => store.commit([{ code: original.code, snapshot: { ...original, targetPlayerCount: 6 } }], receipt)).toThrow(RoomStorageError);
+    expect(() => store.commit([{ code: original.code, snapshot: { ...original, targetPlayerCount: 6 },
+      scores: [{ name: "Host", avatar: "penguin", wins: 1, losses: 0 }] }], receipt)).toThrow(RoomStorageError);
+    expect(store.leaderboard(0).entries).toHaveLength(0);
     expect(store.load().rooms).toEqual([original]);
     expect(store.receipt(receipt.owner, receipt.requestId)).toBeNull();
   });

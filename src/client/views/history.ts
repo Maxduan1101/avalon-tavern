@@ -4,10 +4,42 @@ import { seatPortraitMarkup } from "../portraits";
 import { getCompletedQuestDetails } from "../questDetails";
 import { escapeHtml } from "../viewHelpers";
 import type { GameViewContext } from "./context";
+import type { LeaderboardView } from "../state/uiState";
+import { nicknameKey } from "../../shared/leaderboard";
 
 /** The two inks match the little pigs over a seat. */
 export function recordMarkup(record?: RoomRecord): string {
   return record ? `<small class="inn-tally" aria-label="本桌 ${record.wins} 胜 ${record.losses} 负"><b>${record.wins}胜</b><b>${record.losses}负</b></small>` : "";
+}
+
+export function leaderboardButton(): string {
+  return `<button class="ledger-button" data-leaderboard="0">${icon("crown", 17)}总榜</button>`;
+}
+
+export function renderLeaderboard({ page, result, failed }: LeaderboardView, nickname: string): string {
+  const heading = `<h2 class="ledger-heading">${icon("crown", 22)}酒馆总榜
+    <button class="ledger-button" data-leaderboard="back">${icon("left", 16)}返回</button></h2>`;
+  if (!result) return heading + (failed
+    ? `<button class="ledger-button" data-leaderboard="${page}">重新加载</button>`
+    : '<p role="status">读取中…</p>');
+  if (!result.entries.length) return heading + '<p class="history-empty">暂无战绩</p>';
+  const rows = result.entries.map(({ rank, name, avatar, wins, losses }) => {
+    const self = nicknameKey(name) === nicknameKey(nickname);
+    const rate = wins + losses ? (100 * wins / (wins + losses)).toFixed(1) + "%" : "—";
+    return `<tr data-rank="${rank}"${self ? ' aria-current="true"' : ''}>
+      <td><b>${rank}</b></td>
+      <th scope="row"><div>${seatPortraitMarkup(0, "ledger-art", avatar)}<span>${escapeHtml(name)}</span>${self ? "<small>我</small>" : ""}</div></th>
+      <td>${wins}</td><td>${losses}</td><td>${rate}</td>
+    </tr>`;
+  }).join("");
+  return heading + `<table class="ledger-table" aria-label="酒馆总榜">
+    <thead><tr><th>名次</th><th>玩家</th><th aria-sort="descending">胜</th><th>负</th><th>胜率</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    ${page || result.more ? `<nav class="ledger-pages" aria-label="总榜翻页">
+      <button class="ledger-button" data-leaderboard="${page - 1}" ${page ? "" : "disabled"}>上一页</button>
+      <span>${page + 1}</span>
+      <button class="ledger-button" data-leaderboard="${page + 1}" ${result.more ? "" : "disabled"}>下一页</button>
+    </nav>` : ""}`;
 }
 
 export function renderHistoryPanel(context: GameViewContext): string {
@@ -23,6 +55,7 @@ export function renderHistoryPanel(context: GameViewContext): string {
       <div class="history-title">
         <span class="history-icon">${icon("rules")}</span>
         <span>对局记录</span>
+        ${leaderboardButton()}
       </div>
       <div class="history-list">
         ${state.players.some(p => p.record) ? `<details class="inn-ledger" data-render-key="room-tallies">

@@ -1,7 +1,10 @@
 import { randomBytes, createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { z } from "zod";
+import { nicknameKey, type LeaderboardPage, type ScoreEntry } from "../../shared/leaderboard";
+import { AVATARS } from "../../shared/tavern";
 import { parseRoomSnapshot, roomSnapshotSchema, type RoomSnapshot } from "./roomSnapshot";
 import { CommandCapacityError, MAX_RECEIPTS, RECEIPTS_PER_OWNER, receiptSchema, type CommandReceipt } from "../commandReceipt";
 
@@ -10,7 +13,14 @@ export class RoomStorageError extends Error {
 }
 
 export interface StoredRooms { rooms: RoomSnapshot[]; checkpointAt: number }
-export interface RoomChange { code: string; snapshot: RoomSnapshot | null }
+export interface RoomChange { code: string; snapshot: RoomSnapshot | null; scores?: ScoreEntry[] }
+
+const pageSize = 20;
+const scoreSchema = z.strictObject({
+  name: z.string().trim().min(1).max(16),
+  avatar: z.enum(AVATARS), wins: z.int().nonnegative(), losses: z.int().nonnegative(),
+});
+const rankedScores = z.array(scoreSchema.extend({ rank: z.int().positive() }));
 
 export class RoomStore {
   private db!: DatabaseSync;
@@ -33,6 +43,16 @@ export class RoomStore {
       if (version !== 0 && version !== 1 && version !== 2) throw new RoomStorageError();
       this.transaction(() => {
         this.db.exec("CREATE TABLE IF NOT EXISTS rooms (code TEXT PRIMARY KEY, snapshot TEXT NOT NULL); CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS commands (owner TEXT NOT NULL, request_id TEXT NOT NULL, expires_at INTEGER NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(owner, request_id)); CREATE INDEX IF NOT EXISTS commands_expiry ON commands(expires_at);");
+        this.db.exec(`CREATE TABLE IF NOT EXISTS leaderboard (
+          nickname TEXT PRIMARY KEY, name TEXT NOT NULL, avatar TEXT NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS leaderboard_order ON leaderboard(wins DESC, losses ASC, nickname);`);
+        // Optional, local to this database. Existing room tallies are never imported on restore.
+        const seed = resolve(dirname(path), "leaderboard.seed.json");
+        if (!memory && !this.metadata("leaderboardSeeded") && existsSync(seed)) {
+          this.addScores(z.array(scoreSchema).min(1).parse(JSON.parse(readFileSync(seed, "utf8"))));
+          this.setMetadata("leaderboardSeeded", "1");
+        }
         if (Number(this.db.prepare("SELECT count(*) AS count FROM rooms").get()?.count) > 200) throw new RoomStorageError();
         for (const row of this.db.prepare("SELECT code,snapshot FROM rooms").all()) {
           const snapshot = this.parseSnapshot(row.snapshot);
@@ -64,8 +84,8 @@ export class RoomStore {
     });
   }
 
-  save(room: RoomSnapshot): void {
-    this.commit([{ code: room.code, snapshot: room }]);
+  save(room: RoomSnapshot, scores?: ScoreEntry[]): void {
+    this.commit([{ code: room.code, snapshot: room, scores }]);
   }
 
   remove(code: string): void {
@@ -74,18 +94,19 @@ export class RoomStore {
 
   commit(changes: RoomChange[], receipt?: CommandReceipt): void {
     this.protect(() => {
-      const rows = changes.map(({ code, snapshot }) => {
+      const rows = changes.map(({ code, snapshot, scores }) => {
         if (!/^[A-F0-9]{5,8}$/.test(code) || (snapshot && snapshot.code !== code)) throw new RoomStorageError();
         const json = snapshot ? JSON.stringify(roomSnapshotSchema.parse(snapshot)) : null;
         if (json && Buffer.byteLength(json) > 262144) throw new RoomStorageError();
-        return { code, json };
+        return { code, json, scores };
       }).filter(row => row.json === null || this.cache.get(row.code) !== row.json);
       const command = receipt ? receiptSchema.parse(receipt) : null;
       if (!rows.length && !command) return;
       this.transaction(() => {
-        for (const { code, json } of rows) {
+        for (const { code, json, scores } of rows) {
           if (json === null) this.db.prepare("DELETE FROM rooms WHERE code=?").run(code);
           else this.db.prepare("INSERT INTO rooms(code,snapshot) VALUES(?,?) ON CONFLICT(code) DO UPDATE SET snapshot=excluded.snapshot").run(code, json);
+          if (scores?.length) this.addScores(scores);
         }
         if (command) this.db.prepare("INSERT INTO commands(owner,request_id,expires_at,receipt) VALUES(?,?,?,?)").run(command.owner, command.requestId, command.expiresAt, JSON.stringify(command));
         this.setMetadata("checkpointAt", String(Date.now()));
@@ -94,6 +115,20 @@ export class RoomStore {
         if (json === null) this.cache.delete(code);
         else this.cache.set(code, json);
       }
+    });
+  }
+
+  private addScores(scores: ScoreEntry[]): void {
+    const add = this.db.prepare(`INSERT INTO leaderboard(nickname,name,avatar,wins,losses) VALUES(?,?,?,?,?)
+      ON CONFLICT(nickname) DO UPDATE SET wins=wins+excluded.wins, losses=losses+excluded.losses, avatar=excluded.avatar`);
+    for (const { name, avatar, wins, losses } of scores) add.run(nicknameKey(name), name, avatar, wins, losses);
+  }
+
+  leaderboard(page: number): LeaderboardPage {
+    return this.protect(() => {
+      const rows = this.db.prepare(`SELECT name,avatar,wins,losses,rank() OVER (ORDER BY wins DESC, losses) AS rank
+        FROM leaderboard ORDER BY wins DESC, losses, nickname LIMIT ? OFFSET ?`).all(pageSize + 1, page * pageSize);
+      return { entries: rankedScores.parse(rows.slice(0, pageSize)), more: rows.length > pageSize };
     });
   }
 

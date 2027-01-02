@@ -484,6 +484,17 @@ describe("the room's win and loss tally", () => {
     return game;
   }
 
+  it("keeps an NPC's hat in the room and its nickname off the shared board", () => {
+    const game = evilFinale();
+    const bot = game.room().players.find(p => p.role === "servant")!;
+    bot.isAI = true;
+    game.pause();
+    expect(bot.record).toEqual({ wins: 0, losses: 1 });
+    const scores = game.room().pendingScores!;
+    expect(scores).toHaveLength(game.seats.length - 1);
+    expect(scores.some(p => p.name === bot.name)).toBe(false);
+  });
+
   it.each(["merlin", "servant"] as const)("preserves the base win over recovery and counts a shot at %s only once", role => {
     const game = evilFinale();
     game.pause();
@@ -494,6 +505,7 @@ describe("the room's win and loss tally", () => {
       }
     };
     tally(1);
+    expect(game.room().pendingScores).toHaveLength(game.seats.length);
     game.table().players[0].record!.wins = 100;
     tally(1);
     const saved = save(game);
@@ -502,6 +514,9 @@ describe("the room's win and loss tally", () => {
     tally(1);
     game.shoot(game.the(role));
     expect(() => game.shoot(game.the(role))).toThrow();
+    const bonus = game.room().pendingScores ?? [];
+    expect(bonus).toHaveLength(role === "merlin" ? 2 : 0);
+    expect(bonus.every(entry => entry.wins === 1 && entry.losses === 0)).toBe(true);
     tally(role === "merlin" ? 2 : 1);
     expect(saved.players.every(p => p.record!.wins <= 1)).toBe(true);
     reboot(save(game));

@@ -155,7 +155,18 @@
 [data-world] .inn-seat.is-aimed .inn-tag {
   border-color:#ff6a55; background:linear-gradient(#4b1a16,#250d0c); color:#ffe2da; box-shadow:0 0 16px #ff4b3399;
 }
-[data-world] .inn-seat.is-lit .inn-tag { box-shadow:inset 0 0 0 1px #ffd27a66, 0 0 12px #deb47966; }
+[data-world] .inn-seat[data-candle=red] { --wick:#ff594e; }
+[data-world] .inn-seat[data-candle=blue] { --wick:#5ac6ff; }
+[data-world] .inn-seat[data-candle=gold] { --wick:#ffbf44; }
+[data-world] .inn-seat[data-candle=team] { --wick:#40edc7; }
+[data-world] .inn-seat[data-candle] .inn-tag {
+  border-color:var(--wick); box-shadow:0 0 0 1px var(--wick),0 0 15px var(--wick),0 4px 9px #02080c;
+}
+[data-world] .inn-seat[data-candle] .inn-line::before {
+  content:""; flex:none; width:9px; height:12px; transform:rotate(28deg);
+  background:radial-gradient(ellipse at 55% 68%,#fffbe5 12%,var(--wick) 50%); border-radius:75% 0 65% 55%;
+  box-shadow:0 0 7px var(--wick);
+}
 
 /* A narrow sight on touch screens. Desktop uses the pointer itself. */
 @media(pointer:coarse) {
@@ -349,7 +360,7 @@
 .inn-room[data-world]:has(.inn-stage[data-shot]) :is(.inn-header,.inn-quests,.inn-actions,.inn-controls,.inn-book,.inn-center,.inn-camera,.inn-interact),
 [data-world] .inn-stage[data-watch-gun][data-mode=overview] .inn-center { visibility:hidden; }
 .inn-room[data-world][data-phase=result] .inn-stage[data-shot] {
-  position:fixed; inset:0; width:100%; height:100%; margin:0; pointer-events:none;
+  position:fixed; inset:0; width:100%; height:100%; margin:0; pointer-events:auto;
 }
 .shot-caption {
   position:fixed; left:50%; transform:translateX(-50%); bottom:max(11%,env(safe-area-inset-bottom));

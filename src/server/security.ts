@@ -151,6 +151,7 @@ const schemas: Record<string, z.ZodType> = {
 };
 for (const event of ["room:rejoin", "room:sync", "room:start", "room:dissolve", "room:restart", "room:leave", "team:withdraw", "speech:end", "voice:join", "gun:draw"]) schemas[event] = z.strictObject(auth);
 schemas["clock:sync"] = z.strictObject({});
+schemas["leaderboard:get"] = z.strictObject({ page: z.int().min(0).max(1_000_000) });
 schemas["command:status"] = z.strictObject({
   requestId: z.string().regex(/^r_[a-f0-9]{32}$/), event: z.enum(COMMAND_EVENTS),
   sessionToken: z.string().regex(/^s_[a-f0-9]{24}$/).optional(),
@@ -177,6 +178,7 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
   const sync = new TokenBucket(5, 2, 1);
   const voice = new TokenBucket(4, 0.5, 1);
   const clock = new TokenBucket(5, 0.2, 1);
+  const leaderboard = new TokenBucket(5, 1, 1);
   const confirmations = new TokenBucket(5, 0.5, 1);
   let limitedPackets = 0;
   socket.use((packet, next) => {
@@ -191,6 +193,7 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
       (event === "room:sync" && !sync.take("sync")) ||
       (event === "voice:join" && !voice.take("voice")) ||
       (event === "clock:sync" && !clock.take("clock")) ||
+      (event === "leaderboard:get" && !leaderboard.take("leaderboard")) ||
       (event === "command:status" && !confirmations.take("confirmations"));
     if (overBudget) {
       reject("操作过于频繁，请稍后再试。");

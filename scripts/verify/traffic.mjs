@@ -178,7 +178,8 @@ async function client(browser, origin) {
       await page.locator("#access-form button[type=submit]").click();
     },
     async table() {
-      await page.locator(".player-card.is-self").waitFor({ state: "visible" });
+      await page.locator(".player-card.is-self").waitFor({ state: "attached" });
+      await expect(page.locator(".inn-stage")).toHaveAttribute("data-mode", "seat");
       await visible3D(".inn-room[data-world] .inn-world canvas");
     },
   };

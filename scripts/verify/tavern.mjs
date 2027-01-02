@@ -34,7 +34,7 @@ function start(dir, port, adminPort) {
   const child = spawn(process.execPath, ["dist-server/server/index.js"], {
     stdio: ["ignore", "pipe", "inherit"],
     env: {
-      ...process.env, HOST: host, PORT: String(port), APP_MODE: "lan", PRIVATE_TABLE: "1",
+      ...process.env, HOST: host, PORT: String(port), APP_MODE: "lan", TAVERN_ROOMS: "0", PRIVATE_TABLE: "1",
       ROOM_STORE_PATH: join(dir, "rooms.sqlite"), GAME_ACCESS_CODE: code, PASSWORD_FILE: "",
       ADMIN_FILE: join(dir, "admin"), ADMIN_ORIGIN: `http://${host}:${adminPort}`,
       ADMIN_PEERS: host, ADMIN_PORT: String(adminPort), ADMIN_SOCKET: "", EDGE_FILE: "",

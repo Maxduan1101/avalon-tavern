@@ -13,6 +13,23 @@ function sample():TableView {
 }
 
 describe("personalized room updates", () => {
+  it("carries accumulated drinks on entry and scene changes, keeping them through a seat-only delta", () => {
+    const prior = sample(), next = structuredClone(prior);
+    const id = next.personal.playerId;
+    next.room.scene = { cups: {}, revision: 4, effects: { [id]: { kinds: ["flame", "glow"], grade: 4 } } };
+    expect(buildFrame(undefined, next)?.room.scene).toEqual(next.room.scene);
+    const sip = buildFrame(prior, next)!;
+    expect(sip).toHaveProperty("base");
+    const active = restoreView(sip, prior.room, prior.personal)!;
+    expect(active.room.scene).toEqual(next.room.scene);
+    const ready = structuredClone(next);
+    ready.room.players[1].ready = true;
+    const seat = buildFrame(next, ready)!;
+    expect(seat.room.scene).toBeUndefined();
+    expect(restoreView(seat, active.room, active.personal)?.room.scene).toEqual(next.room.scene);
+    expect(restoreView(buildFrame(ready, prior)!, ready.room, ready.personal)?.room.scene?.effects).toBeUndefined();
+  });
+
   it("only sends changes to the affected seat, leaves the prior view intact and rejects revision gaps", () => {
     const prior=sample();
     const next=structuredClone(prior);

@@ -1,6 +1,7 @@
 import { type Server, type Socket } from "socket.io";
-import type { TableView } from "../../shared/tableFrame";
+import type { TableView, TeamDraft } from "../../shared/tableFrame";
 import { along, decodeWalk, type WalkPacket, type WalkPlan } from "../../shared/walkPlan";
+import { canFly } from "../../shared/parkour";
 import { mustSit, seatSpot, toUnit, toWorld } from "../../shared/floorPlan";
 import { buildFrame } from "./tableFrame";
 import crypto, { createHash } from "node:crypto";
@@ -192,10 +193,14 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     // Broadcast just the accepted change, including to the player who made it.
     socket.on("s", (op: SceneOp, ack: (result: AckPayload) => void) => {
       runAck(ack, () => {
-        const { roomCode, playerId } = liveSeat();
+        const { roomCode, playerId, room } = liveSeat();
+        const before = op.op === "sip" ? room.saloon?.effects(playerId) : undefined;
         const pos: { x: number; z: number; plan?: WalkPlan } | undefined = socket.data.pos;
         const current = pos?.plan ? toWorld(along(pos.plan, Date.now())) : pos;
         const echo = roomService.saloonAct(roomCode, playerId, current, op);
+        if (echo.k === "sip" && (before?.grade !== echo.effects.grade || before.kinds.length !== echo.effects.kinds.length)) {
+          persistence.save(roomCode);
+        }
         io.to(roomCode).emit("table:scene", echo);
         return {};
       });
@@ -233,12 +238,16 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
           }
           return {};
         }
+        if (pose.flying && !canFly(room.saloon?.effects(playerId))) {
+          throw new GameError("INVALID_ACTION", "还不能飞行。");
+        }
         const end = pose.route ?? pose;
         // Reach follows the walker. The route endpoint is only a prediction until arrival.
         socket.data.pos = pose.seated ? undefined : toWorld(pose);
         if (pose.route) socket.data.pos.plan = { origin: pose, target: pose.route, at: Date.now() };
         // Late joiners and legacy peers need only the final resting position.
         const resting: TableMove = { playerId, x: end.x, y: end.y, seated: pose.seated, jump: false };
+        if (pose.flying) resting.flying = true;
         socket.data.tableMove = pose.seated ? undefined : resting;
         for (const id of io.sockets.adapter.rooms.get(roomCode) ?? []) {
           if (id === socket.id) continue;
@@ -334,6 +343,16 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       runCommand(socket, "room:leave", payload, ack, transaction => {
         roomService.leaveRoom(payload.roomCode, payload.playerId, payload.sessionToken, transaction);
         transaction.afterCommit(() => unbindSocket(socket.id, payload.playerId, payload.roomCode));
+        return {};
+      });
+    });
+
+    // Reliable, tiny rack updates. The captain already moved the piece locally.
+    socket.on("team:draft", (draft: TeamDraft, ack: (result: AckPayload) => void) => {
+      runAck(ack, () => {
+        const { room, roomCode, playerId } = liveSeat();
+        rooms.previewTeam(room, playerId, draft);
+        socket.to(roomCode).emit("team:draft", draft);
         return {};
       });
     });
@@ -434,6 +453,7 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     const move: TableMove | undefined = socket.data.tableMove;
     if (!move) return;
     socket.data.tableMove = undefined;
+    delete move.flying;
     io.to(socket.data.roomCode).emit("table:move", { ...move, seated: true });
   }
 
@@ -463,6 +483,7 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     if (!socket) return;
     clearLobbyDisconnectRemoval(playerId);
     lastViews.delete(socket);
+    socket.data.draftPhaseId = undefined;
 
     const previousPlayerId = socketPlayers.get(socketId);
     const previousRoomCode = socket.data.roomCode as string | undefined;
@@ -615,6 +636,11 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     } else {
       socket.emit("room:state", publicView);
       socket.emit("player:privateState", personal);
+    }
+    // The roster must arrive before the seat numbers, on sync/rejoin and withdrawal.
+    if (room.phase === "team" && !room.recovery && socket.data.draftPhaseId !== room.phaseId) {
+      socket.data.draftPhaseId = room.phaseId;
+      if (room.teamDraft) socket.emit("team:draft", room.teamDraft);
     }
     if (sendVoice && !(options.limits?.privateTable && socket.data.lean)) {
       socket.emit("voice:policy", voice.policy(room, playerId));

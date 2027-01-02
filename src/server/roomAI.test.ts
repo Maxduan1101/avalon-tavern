@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dealDuration, LIGHTS_MS } from "../shared/dealClock";
 import { profile } from "../shared/tableProfile";
-import { AVATARS } from "../shared/tavern";
+import { AVATARS, HOUSE_AVATARS, avatarForSeat } from "../shared/tavern";
 import { npcProposal, npcSabotage, npcTarget, npcVote } from "./domain/npcStrategy";
 import { RoomManager } from "./roomManager";
 import { parseRoomSnapshot, snapshotRoom } from "./roomSnapshot";
@@ -11,9 +11,9 @@ function seeded(seed: number) {
 }
 
 let manager: RoomManager;
-function newTable(tavernRooms: boolean, n = 5, npcBallotDelayMs?: number) {
+function newTable(tavernRooms: boolean, n = 5, npcBallotDelayMs?: number, animalPack = false) {
   manager = new RoomManager([], undefined, { resultDurationMs: 50, proposalResultDurationMs: 50, npcBallotDelayMs },
-    { privateTable: true, tavernRooms }, seeded(n));
+    { privateTable: true, tavernRooms, animalPack }, seeded(n));
   const host = manager.createRoom("店长", n, "moss");
   const auth = [host.roomCode, host.playerId, host.sessionToken] as const;
   const room = manager.getRoom(host.roomCode)!;
@@ -77,12 +77,25 @@ describe("Tavern NPC seats", () => {
     expect(room.phase).not.toBe("vote");
   });
 
-  it("fills all ten seats with unique costumes from the combined roster", () => {
-    const { auth, room } = newTable(true, 10);
-    manager.addAIPlayers(...auth, 9);
-    const outfits = room.players.map(p => p.avatar);
-    expect(new Set(outfits).size).toBe(10);
-    for(const id of outfits) expect(AVATARS).toContain(id);
+  describe.each([false, true])("NPC outfits with animal pack=%s", animalPack => {
+    it.each([5, 6, 7, 8, 9, 10])("uses every available look before repeating at %i seats", n => {
+      const { auth, room } = newTable(true, n, undefined, animalPack);
+      const roster = animalPack ? AVATARS : HOUSE_AVATARS;
+      manager.addAIPlayers(...auth, 1);
+      manager.addAIPlayers(...auth, n - 2);
+      const outfits = room.players.map(p => p.avatar);
+      for (const id of outfits) expect(roster).toContain(id);
+      expect(new Set(outfits.slice(0, roster.length)).size).toBe(Math.min(n, roster.length));
+    });
+  });
+
+  it("counts a saved animal's visible fallback when filling seats without optional art", () => {
+    const { auth, room } = newTable(true, 9);
+    manager.setPlayerAvatar(...auth, "fox");
+    manager.addAIPlayers(...auth, 8);
+    expect(room.players[0].avatar).toBe("fox");
+    const outfits = [avatarForSeat(0), ...room.players.slice(1).map(p => p.avatar)];
+    expect(new Set(outfits)).toEqual(new Set(HOUSE_AVATARS));
   });
 
   it.each([true, false])("allows only the lobby host to seat or dismiss guests, rooms=%s", tavern => {

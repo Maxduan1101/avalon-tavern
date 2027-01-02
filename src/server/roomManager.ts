@@ -19,7 +19,7 @@ import {
   type WinnerDetails,
 } from "../shared/game";
 import { TABLE_CODE, profile, profileSchema, force, type TableProfile } from "../shared/tableProfile";
-import { AVATARS, DEFAULT_AVATAR, type Avatar } from "../shared/tavern";
+import { AVATARS, HOUSE_AVATARS, DEFAULT_AVATAR, avatarForSeat, isAnimal, type Avatar } from "../shared/tavern";
 import { missionResultDuration } from "../shared/dealClock";
 import { GameError } from "../shared/errors";
 import { clearRoomAI, scheduleRoomAI } from "./roomAI";
@@ -63,6 +63,7 @@ export interface RoomLimits {
   privateTable?: boolean;
   /** Give each private tavern its own invitation code instead of sharing the fixed table. */
   tavernRooms?: boolean;
+  animalPack?: boolean;
   maxRooms?: number;
   offlineTtlMs?: number;
   resultTtlMs?: number;
@@ -279,15 +280,22 @@ export class RoomManager {
     if (room.players.length + count > room.targetPlayerCount) throw new Error("空座不足。");
 
     const names = new Set(room.players.map((player) => player.name.toLocaleLowerCase()));
+    const roster: readonly Avatar[] = this.limits.animalPack ? AVATARS : HOUSE_AVATARS;
+    // A restored room may still contain animal IDs when this server has no optional art.
+    // Count the same fallback outfits the clients show, without rewriting saved choices.
+    const visible = room.players.map(({ avatar, position }) =>
+      !avatar || (!this.limits.animalPack && isAnimal(avatar)) ? avatarForSeat(position) : avatar);
+    const usage = roster.map(id => visible.filter(avatar => avatar === id).length);
     for (let i = 0; i < count; i += 1) {
       const availableNames = AI_NAMES.filter(name => !names.has(name.toLocaleLowerCase()));
       const name = availableNames[crypto.randomInt(availableNames.length)];
       names.add(name);
       // Prefer unused outfits, then distribute repeats evenly at larger tables.
-      const usage = AVATARS.map(id => room.players.filter(player => player.avatar === id).length);
       const least = Math.min(...usage);
-      const outfits = AVATARS.filter((_, index) => usage[index] === least);
-      const aiPlayer = this.createPlayer(name, false, true, room.players.length, outfits[crypto.randomInt(outfits.length)]);
+      const outfits = roster.filter((_, index) => usage[index] === least);
+      const outfit = outfits[crypto.randomInt(outfits.length)];
+      usage[roster.indexOf(outfit)]++;
+      const aiPlayer = this.createPlayer(name, false, true, room.players.length, outfit);
       room.players.push(aiPlayer);
       this.playerToRoom.set(aiPlayer.id, room.code);
     }

@@ -15,6 +15,7 @@ import { createAccessGate } from "./accessGate";
 import { readConfig } from "./config";
 import { ConnectionQuota, requestPolicy } from "./security";
 import { staticAssets } from "./staticAssets";
+import { hasAnimalPack } from "./animalPack";
 import { VoiceService, checkOptionalVoice } from "./voice";
 import { RoomStore } from "./infrastructure/roomStore";
 
@@ -97,7 +98,13 @@ app.get("/healthz", (_req, res) => res.set("Cache-Control", "no-store").status(r
 access.protectSockets(io);
 const voice = new VoiceService(config.voice);
 if (config.voice) await checkOptionalVoice(voice, config.voiceRequired);
-const runtime = attachSocketHandlers(io, localUrls, { address: network.address, voice, store, limits: { privateTable: privateMode, tavernRooms, codeLength: config.publicMode || tavernRooms ? 8 : 5 } });
+const runtime = attachSocketHandlers(io, localUrls, {
+  address: network.address, voice, store,
+  limits: {
+    privateTable: privateMode, tavernRooms, codeLength: config.publicMode || tavernRooms ? 8 : 5,
+    animalPack: hasAnimalPack(path.join(root, isDev ? "public" : "dist")),
+  },
+});
 
 let adminServer:http.Server|undefined;
 if(ops){

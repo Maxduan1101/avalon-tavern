@@ -395,7 +395,7 @@ describe("Socket lobby state synchronization", () => {
     expect(await client.timeout(1000).emitWithAck("room:create", { name: "Legacy" })).toMatchObject({ ok: false, code: "PROTOCOL_MISMATCH" });
     expect(runtime.rooms.roomCodes()).toEqual([]);
     const time = await client.timeout(1000).emitWithAck("clock:sync", {});
-    expect(time).toMatchObject({ ok: true, protocolVersion: 4 });
+    expect(time).toMatchObject({ ok: true, protocolVersion: 5 });
     expect(time.serverSentAt).toBeGreaterThanOrEqual(time.serverReceivedAt);
   });
 

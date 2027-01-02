@@ -1,12 +1,13 @@
 import { MathUtils, Vector3 } from "three";
 import { MAX_REACH, type HeadPose } from "../../shared/tavern";
 const { clamp } = MathUtils;
-const keys = new Set(["KeyW","KeyS","KeyA","KeyD","ArrowLeft","ArrowRight","ArrowUp","ArrowDown",
-  "KeyR","KeyO","Digit1","Digit2","Digit3","Digit4"]);
+const movement = new Set(["KeyW","KeyS","KeyA","KeyD","ArrowLeft","ArrowRight","ArrowUp","ArrowDown"]);
+const keys = new Set([...movement,"KeyR","KeyO","Digit1","Digit2","Digit3","Digit4"]);
 const neutral = (): HeadPose => ({ x:0, y:0, z:0, yaw:0, pitch:0, wave:0, mouth:0 });
 
 /** Positions are relative to the chair, never a destination player or world movement. */
 export class HeadMotion {
+  private enabled = true;
   private pressed = new Map<string,string>();
   private offset = new Vector3();
   private returning = false;
@@ -16,8 +17,21 @@ export class HeadMotion {
   private previous = neutral();
   readonly pose = neutral();
 
+  get movementEnabled() { return this.enabled; }
+  set movementEnabled(value: boolean) {
+    this.enabled = value;
+    if (!value) {
+      // Release both touch and keyboard inputs. Re-enabling requires a fresh press.
+      for (const [source,code] of this.pressed) if (movement.has(code)) this.release(source);
+      this.returning = true;
+    }
+  }
+
+  blocked(code: string) { return !this.enabled && movement.has(code); }
+
   press(code: string, now: number, source = code) {
     if (!keys.has(code)) return false;
+    if (this.blocked(code)) return true;
     this.pressed.set(source,code);
     if (code === "KeyR") {
       this.returning = true;
@@ -62,7 +76,8 @@ export class HeadMotion {
     const peak = Math.sin(Math.PI*u);
     const cycle = Math.sin(Math.PI*4*u)*peak;
     if (u === 1) this.action = "";
-    const look = Math.atan2(Math.sin(yaw),Math.cos(yaw));
+    // The camera can still look around independently of the player's head.
+    const look = this.enabled ? Math.atan2(Math.sin(yaw),Math.cos(yaw)) : 0;
     // Near the seat a downward reach compresses against the shoulders.
     // Apply this only to the output so S and R follow the same path back,
     // and the camera, local model and other players see the same height.
@@ -71,7 +86,7 @@ export class HeadMotion {
     Object.assign(this.pose, {
       x:p.x,y:height,z:p.z,
       yaw:clamp(look + (this.action === "Digit2" ? cycle*.81 : 0), -1.56,1.56),
-      pitch:clamp(pitch + (this.action === "Digit3" ? cycle*.52+.12*peak : 0), -1.2,1.2),
+      pitch:clamp((this.enabled ? pitch : 0) + (this.action === "Digit3" ? cycle*.52+.12*peak : 0), -1.2,1.2),
       wave:this.action === "Digit1" ? Math.min(1,peak*2) : 0,
       mouth:held.has("KeyO") ? 1 : this.action === "Digit4" ? peak : 0,
     });

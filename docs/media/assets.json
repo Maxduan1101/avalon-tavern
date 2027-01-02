@@ -405,6 +405,209 @@
           "sha256": "5ef3bf26c917e023a7310a3099fb394744f0c7fa48202d162a772fb1e09c3fa7"
         }
       ]
+    },
+    {
+      "id": "tavern-animals-v6",
+      "paths": [
+        "public/assets/animals/A103_n.jpg",
+        "public/assets/animals/A122.jpg",
+        "public/assets/animals/A124_n.jpg",
+        "public/assets/animals/A146_n.jpg",
+        "public/assets/animals/A151.jpg",
+        "public/assets/animals/A168.jpg",
+        "public/assets/animals/A195_n.jpg",
+        "public/assets/animals/A196.jpg",
+        "public/assets/animals/A212.jpg",
+        "public/assets/animals/A249_n.jpg",
+        "public/assets/animals/A316.jpg",
+        "public/assets/animals/A321.jpg",
+        "public/assets/animals/A327.jpg",
+        "public/assets/animals/A329.jpg",
+        "public/assets/animals/A352_n.jpg",
+        "public/assets/animals/A362_n.jpg",
+        "public/assets/animals/A371.jpg",
+        "public/assets/animals/A431.jpg",
+        "public/assets/animals/bull.glb",
+        "public/assets/animals/bull.png",
+        "public/assets/animals/dog.glb",
+        "public/assets/animals/dog.png",
+        "public/assets/animals/fox.glb",
+        "public/assets/animals/fox.png",
+        "public/assets/animals/pig.glb",
+        "public/assets/animals/pig.png",
+        "public/assets/animals/rabbit.glb",
+        "public/assets/animals/rabbit.png",
+        "public/assets/animals/revolver.glb",
+        "public/assets/animals/rhino.glb",
+        "public/assets/animals/rhino.png"
+      ],
+      "license": "Third-party game assets, excluded from the MIT code license",
+      "approval": "contributor-confirmed",
+      "reviewedBy": "QuteJerry (contributor declaration for distribution with this project)",
+      "reviewedOn": "2027-01-02",
+      "evidence": [
+        "https://github.com/Maxduan1101/avalon-tavern/blob/0deeb28e684480824c4f8713f642a4400031de1b/docs/media/assets.json#L444-L452",
+        "THIRD_PARTY_NOTICES.md",
+        "public/assets/LICENSE.md"
+      ],
+      "notes": "由贡献者提供，基于《骗子酒馆》的动物及左轮素材整理为网页运行文件。QuteJerry 在 PR #8 中确认可随本项目公开分发，仓库未附独立的原权利人授权文件。其他用途请另行确认许可。",
+      "reviewedFiles": [
+        {
+          "file": "public/assets/animals/A103_n.jpg",
+          "bytes": 320882,
+          "sha256": "7fe2365d89c29fc8e26c173d1b9374e60275b5f71cc5fb7fce2de7f8e6862298"
+        },
+        {
+          "file": "public/assets/animals/A122.jpg",
+          "bytes": 721149,
+          "sha256": "0a84032aa124476c88539562e152355d5b3a140b0978a337199de5c5ff0407f6"
+        },
+        {
+          "file": "public/assets/animals/A124_n.jpg",
+          "bytes": 224707,
+          "sha256": "71b6ee2c76a37c7de446a32124452456a24fbf2da23ac3c4a55bb462000ef02b"
+        },
+        {
+          "file": "public/assets/animals/A146_n.jpg",
+          "bytes": 273728,
+          "sha256": "ba743d118a70d2f8209bee73879a103fe7d91b3a5e499e24f5e9082ecfcd0495"
+        },
+        {
+          "file": "public/assets/animals/A151.jpg",
+          "bytes": 268025,
+          "sha256": "93a11833bf7cba3bb8e8aeceab488950baeb1b27d17180c6187640ab46e0efa4"
+        },
+        {
+          "file": "public/assets/animals/A168.jpg",
+          "bytes": 252320,
+          "sha256": "0c3ad2c20fe971e317121a3e2338750e365a1fd0ec2a804e6516d31fd8fd1307"
+        },
+        {
+          "file": "public/assets/animals/A195_n.jpg",
+          "bytes": 160442,
+          "sha256": "6b538109a13b070ba5a89faca0edd609aa0d2b6c796665a321aff761bf6909af"
+        },
+        {
+          "file": "public/assets/animals/A196.jpg",
+          "bytes": 69216,
+          "sha256": "694150cf18d30a859d425d6993cb742c99f648dc85d30e27057f210ddf8b062d"
+        },
+        {
+          "file": "public/assets/animals/A212.jpg",
+          "bytes": 226676,
+          "sha256": "5431545c0e8a2e4bef5365666f5d7d6aee49ebe0b3035dae2e7114d6743fc315"
+        },
+        {
+          "file": "public/assets/animals/A249_n.jpg",
+          "bytes": 518638,
+          "sha256": "a656772044c57b7962edadafbb2b9096e5affc1f810c5b776b9e504d16e46d06"
+        },
+        {
+          "file": "public/assets/animals/A316.jpg",
+          "bytes": 192182,
+          "sha256": "3a4788c2fbbd55b7049b7418b23d17a7c41dd842ff58fc6d4ac1b67cbb1c0c6e"
+        },
+        {
+          "file": "public/assets/animals/A321.jpg",
+          "bytes": 320117,
+          "sha256": "f59bddb6ede9e663fe193bbd1a10a0cf435bc854f7fa1215233c6ea202c7a702"
+        },
+        {
+          "file": "public/assets/animals/A327.jpg",
+          "bytes": 320247,
+          "sha256": "ee6f9f6279304d2a65326cc7ecd1f489127caa16a197038b0ab019071095b718"
+        },
+        {
+          "file": "public/assets/animals/A329.jpg",
+          "bytes": 177907,
+          "sha256": "e09884fe4bf8e9b9000059382e8bc96c0cd568ac8cc5ae1b402ac464277a6502"
+        },
+        {
+          "file": "public/assets/animals/A352_n.jpg",
+          "bytes": 130343,
+          "sha256": "ffe863e3b5b385185bf1f175a4ac071f8bcc9a65d2454d1c6c7a80b94eb6f794"
+        },
+        {
+          "file": "public/assets/animals/A362_n.jpg",
+          "bytes": 274005,
+          "sha256": "2caa4b2507fb6c0c5d92ac1f1d0cbd9068288da929f8f13c9a8571d1babdddd4"
+        },
+        {
+          "file": "public/assets/animals/A371.jpg",
+          "bytes": 667439,
+          "sha256": "2e7a8415d2101dc1404d5c5858f751f0bfcfba8bf1295bce5c46db7d34a0619a"
+        },
+        {
+          "file": "public/assets/animals/A431.jpg",
+          "bytes": 130663,
+          "sha256": "5a8b12689da0308d7ed69132bd32a37d2b31c105c99380d448cfbebad0ee08d6"
+        },
+        {
+          "file": "public/assets/animals/bull.glb",
+          "bytes": 1214216,
+          "sha256": "da5a91b27294565dc579bb52a17f7de9c0326eb9a768d17d3752b5cf96ac9a3e"
+        },
+        {
+          "file": "public/assets/animals/bull.png",
+          "bytes": 88354,
+          "sha256": "79e7b817d2525808038dbc51b3e1d80f84e81ce5ea8fc9d5f6e6442c10219bbc"
+        },
+        {
+          "file": "public/assets/animals/dog.glb",
+          "bytes": 1490316,
+          "sha256": "3e7706371ae674ba18171aa3c4607f06af8b7bf297af67c4b1b6bcf6371c0ce9"
+        },
+        {
+          "file": "public/assets/animals/dog.png",
+          "bytes": 73258,
+          "sha256": "cd025419012460da490eb6b57204afa6afbfc1d9a5b20bbb844dd88c2007c874"
+        },
+        {
+          "file": "public/assets/animals/fox.glb",
+          "bytes": 1708696,
+          "sha256": "3a79c47f9f4275e86364e2f1c2dd4ed194ac51a5e016bdba7a95d6cb3ea0db99"
+        },
+        {
+          "file": "public/assets/animals/fox.png",
+          "bytes": 68910,
+          "sha256": "cd85902377a051a20223fe5b32884d3af71ee248da5965bed916baafe57bd118"
+        },
+        {
+          "file": "public/assets/animals/pig.glb",
+          "bytes": 931160,
+          "sha256": "b729685700af399f013f2c02cf4eec56b7d7f1f61922fee909a3ea353186699f"
+        },
+        {
+          "file": "public/assets/animals/pig.png",
+          "bytes": 93169,
+          "sha256": "89bc18f11d6253002a1a4c2753a616a8b4220ac9cdc27af1a906ffe4d297b97f"
+        },
+        {
+          "file": "public/assets/animals/rabbit.glb",
+          "bytes": 1475276,
+          "sha256": "52171127059e33837e7e7fc74775a2802095e8c4fba0e1c561b3cded633abdd0"
+        },
+        {
+          "file": "public/assets/animals/rabbit.png",
+          "bytes": 64195,
+          "sha256": "e53bcf2622f5c45c97a124cc8eb1075ac95250766e4bb3f05f55219d5f05b529"
+        },
+        {
+          "file": "public/assets/animals/revolver.glb",
+          "bytes": 163116,
+          "sha256": "89d928ca91b730bbe2366c02d17713309cfaf656eac3e30cdded8ed7d6ceaa1f"
+        },
+        {
+          "file": "public/assets/animals/rhino.glb",
+          "bytes": 1975328,
+          "sha256": "3663a0ecb1092d6ef0af94f6a68851f577fbe5e7841e110f99f58e35bf225609"
+        },
+        {
+          "file": "public/assets/animals/rhino.png",
+          "bytes": 99456,
+          "sha256": "65f72d5c1440f39b4526a20cacd2aaea7f86ab24e23165a1df475ce97a366426"
+        }
+      ]
     }
   ]
 }

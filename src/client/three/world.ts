@@ -89,6 +89,7 @@ type Guest = {
 
 const FLAME_HEX: Record<Flame, number> = { red: 0xd8452f, blue: 0x4b9fe0, gold: 0xe9b949 };
 const LIFT_MS = 760;
+const NECK_KEY = "avalon-neck-movement";
 const actions: Record<Fixture["kind"], [string,string]> = {
   window:["推开窗","关窗"], main:["开大灯","关大灯"], lantern:["点亮桌灯","熄灭桌灯"], door:["推开门","关门"],
 };
@@ -158,6 +159,9 @@ export class World {
   // Ritual, revolver and props
   private flames = new Map<string, T.Mesh>();
   private gun: T.Group;
+  private gunBody = this.makeGun();
+  private gunRequested = false;
+  private pendingGun?: T.Group;
   private glasses = new Map<string, Glass>();
   private fx: { mesh: T.Mesh; until: number; from: T.Vector3; to: T.Vector3; start: number }[] = [];
   private flashes: { light: T.PointLight; until: number; power: number }[] = [];
@@ -189,6 +193,7 @@ export class World {
   hooks?: WorldHooks;
 
   constructor(private motionRef: TavernMotion, private fallback: () => void, canvas: HTMLCanvasElement, private sound: TavernSound) {
+    try { this.neck.movementEnabled = localStorage.getItem(NECK_KEY) !== "off"; } catch { /* Use the default. */ }
     const context = canvas.getContext("webgl2");
     if (!context) throw Error("WebGL2 unavailable");
     this.gpu = new T.WebGLRenderer({ canvas, context, alpha: false, antialias: true });
@@ -208,11 +213,8 @@ export class World {
     this.shade = contactShade();
     this.disc = this.makeFloorMarker();
     this.gun = new T.Group();
-    this.gun.add(this.gunHand,this.flare);
-    if (!hasAnimalPack) this.gun.add(this.makeGun());
-    else void this.animals.get("revolver").then(model => {
-      if (!this.disposed) this.gun.add(model);
-    },()=>{ if (!this.disposed) this.gun.add(this.makeGun()); });
+    this.gun.add(this.gunHand,this.flare,this.gunBody);
+    this.flare.position.set(0,.035,.45);
     this.scene.add(this.trail.root, this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
     this.gun.visible = false;
     this.view = new View();
@@ -229,6 +231,14 @@ export class World {
   }
 
   // ------------------------------------------------------------------ props
+
+  private prepareGun(phase: PublicRoomState["phase"]) {
+    if (!hasAnimalPack || this.gunRequested || phase === "lobby" || phase === "result") return;
+    this.gunRequested = true;
+    void this.animals.get("revolver").then(model => {
+      if (!this.disposed && model.getObjectByProperty("isMesh", true)) this.pendingGun = model;
+    }, () => { /* The built-in revolver is already in hand. */ });
+  }
 
   private makeGun() {
     const group = new T.Group();
@@ -423,6 +433,19 @@ export class World {
     this.stage = element;
     this.neckButton = element.querySelector<HTMLButtonElement>("[data-neck=menu]") ?? undefined;
     this.headPad = element.querySelector<HTMLElement>(".head-pad") ?? undefined;
+    if (this.neckButton) this.neckButton.onclick = () => {
+      if (this.atChair()) this.headMenu = !this.headMenu;
+    };
+    const toggle = this.headPad?.querySelector<HTMLButtonElement>("[data-neck=toggle]");
+    if (toggle) {
+      this.syncNeckControls(toggle);
+      toggle.onclick = () => {
+        if (!this.atChair()) return;
+        this.neck.movementEnabled = !this.neck.movementEnabled;
+        this.syncNeckControls(toggle);
+        try { localStorage.setItem(NECK_KEY, this.neck.movementEnabled ? "on" : "off"); } catch { /* Session only. */ }
+      };
+    }
     this.center = element.querySelector<HTMLElement>(".inn-center") ?? undefined;
     if (host.firstChild !== this.gpu.domElement) host.replaceChildren(this.gpu.domElement);
     this.seats = Array.from(element.querySelectorAll<HTMLElement>(".inn-seat"));
@@ -469,6 +492,7 @@ export class World {
     const phase = data.state?.phase ?? "";
     if (phase === "result" && (!this.previousPhase || data.state?.recovery) && data.state) this.shownResult = data.state.phaseId;
     if (phase !== this.previousPhase) {
+      if (phase) this.prepareGun(phase);
       // A new observer or a player reconnecting mid-hand joins the current table.
       // No private submission ever changes the order in which the host visits seats.
       const animate = !!this.previousPhase && !this.reduced && !data.state?.recovery;
@@ -774,8 +798,17 @@ export class World {
     return this.social() && !this.motionRef.roaming && this.view.raisable() && !this.cardOpen && !this.view.peek && !this.placing;
   }
 
+  private syncNeckControls(toggle: HTMLButtonElement) {
+    const enabled = this.neck.movementEnabled;
+    toggle.setAttribute("aria-pressed", String(enabled));
+    toggle.querySelector("span")!.textContent = enabled ? "开" : "关";
+    this.headPad?.querySelectorAll<HTMLButtonElement>("button[data-neck]").forEach(button => {
+      const code = button.dataset.neck!;
+      button.disabled = this.neck.blocked(code) || (!enabled && code === "KeyR");
+    });
+  }
+
   private headKey(code:string, source = code) {
-    if (code === "menu") { this.headMenu = !this.headMenu; return true; }
     if (code === "KeyV") {
       if (this.view.raised) this.view.raise(false);
       this.headMenu = false;
@@ -1736,6 +1769,15 @@ export class World {
     const shooterId = this.shot?.shooter ?? this.holder;
     const shooter = shooterId && this.guests.get(shooterId);
     this.gun.visible = !!shooter && (!this.shot || age < 950);
+    // A slow download must not move the muzzle during a draw or a shot.
+    if (!this.gun.visible && this.pendingGun) {
+      this.gunBody.removeFromParent();
+      disposeAssets(this.gunBody);
+      this.gunBody = this.pendingGun;
+      this.pendingGun = undefined;
+      this.gun.add(this.gunBody);
+      this.flare.position.z = .244;
+    }
     if (!shooter || !this.gun.visible) return;
     const recoil = this.reduced || age < 0 ? 0 : Math.pow(clamp(1-age/370,0,1),2);
     const pull = 1 - T.MathUtils.smoothstep(now-this.drawnAt,0,420);
@@ -1749,7 +1791,6 @@ export class World {
       this.gun.lookAt(aim ? point.set(aim.x,2.06,aim.z) : point.set(0,2.12,0));
       this.gun.translateZ(.26);
       this.gun.position.y += .16;
-      this.flare.position.set(0,.035,hasAnimalPack ? .244 : .45);
       if (this.shot && age >= 0 && !this.shot.origin) {
         this.shot.origin = this.flare.getWorldPosition(new T.Vector3());
         // The additive muzzle sprite needs no extra scene light. Changing the

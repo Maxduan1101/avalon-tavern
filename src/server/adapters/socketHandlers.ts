@@ -1,6 +1,7 @@
 import { type Server, type Socket } from "socket.io";
 import type { TableView } from "../../shared/tableFrame";
-import { along, decodeWalk, type WalkPacket } from "../../shared/walkPlan";
+import { decodeWalk, type WalkPacket } from "../../shared/walkPlan";
+import { mustSit, seatSpot, toUnit, toWorld } from "../../shared/floorPlan";
 import { buildFrame } from "./tableFrame";
 import crypto, { createHash } from "node:crypto";
 import { RoomManager, type RoomTimingOptions, type RoomLimits } from "../roomManager";
@@ -12,6 +13,7 @@ import { RoomPersistence } from "../infrastructure/roomPersistence";
 import { PROTOCOL_VERSION, type CommandEvent, type GameAck } from "../../shared/protocol";
 import { GameError } from "../../shared/errors";
 import { GESTURE_COOLDOWN_MS, type Avatar, type Gesture, type TableGesture, type TableMove } from "../../shared/tavern";
+import type { SceneOp } from "../../shared/saloon";
 import { CommandExecutor } from "../application/commandExecutor";
 import type { CommandTransaction } from "../application/contracts";
 import { RoomApplicationService } from "../application/roomApplicationService";
@@ -187,15 +189,42 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       });
     });
 
+    // Broadcast one cup event per accepted action, including the final pour.
+    socket.on("s", (op: SceneOp, ack: (result: AckPayload) => void) => {
+      runAck(ack, () => {
+        const { roomCode, playerId } = liveSeat();
+        const echo = roomService.saloonAct(roomCode, playerId, socket.data.pos, op);
+        io.to(roomCode).emit("table:scene", echo);
+        return {};
+      });
+    });
+
     socket.on("m", (packet: WalkPacket, ack?: (result: AckPayload) => void) => {
       runAck(ack, () => {
         const { playerId, roomCode, room } = liveSeat();
         const pose = decodeWalk(packet);
-        const end = pose.route ? along({ origin: pose, target: pose.route, at: 0 }, pose.route.ms) : pose;
+        const seat = room.players.findIndex(p => p.id === playerId);
+        // During secret or decisive phases everyone stays in their chair; the server holds the line.
+        if (mustSit(room.phase) && (!pose.seated || Math.hypot(pose.x - chair(room, seat).x, pose.y - chair(room, seat).y) > .004)) {
+          const unit = chair(room, seat);
+          socket.data.tableMove = undefined;
+          socket.data.pos = toWorld({ x: unit.x, y: unit.y });
+          // The mover gets the correction too, so a walk that was already underway stops at the chair.
+          if (socket.data.lean) socket.emit("m", seat, seatPacket(unit));
+          else socket.emit("table:move", { playerId, x: unit.x, y: unit.y, seated: true, jump: false });
+          for (const id of io.sockets.adapter.rooms.get(roomCode) ?? []) {
+            if (id === socket.id) continue;
+            const peer = io.sockets.sockets.get(id);
+            if (peer?.data.lean) peer.emit("m", seat, seatPacket(unit));
+            else peer?.emit("table:move", { playerId, x: unit.x, y: unit.y, seated: true, jump: false });
+          }
+          return {};
+        }
+        const end = pose.route ?? pose;
+        socket.data.pos = pose.seated ? undefined : toWorld(end);
         // Late joiners and legacy peers need only the final resting position.
         const resting: TableMove = { playerId, x: end.x, y: end.y, seated: pose.seated, jump: false };
         socket.data.tableMove = pose.seated ? undefined : resting;
-        const seat = room.players.findIndex(p => p.id === playerId);
         for (const id of io.sockets.adapter.rooms.get(roomCode) ?? []) {
           if (id === socket.id) continue;
           const peer = io.sockets.sockets.get(id);
@@ -210,7 +239,17 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       runAck(ack, () => {
         validateLivePlayer(payload);
         const { roomCode, playerId, x, y, jump, seated } = payload;
+        const room = rooms.getRoom(roomCode);
+        if (room && mustSit(room.phase)) {
+          const unit = chair(room, room.players.findIndex(p => p.id === playerId));
+          const still: TableMove = { playerId, x: unit.x, y: unit.y, jump: false, seated: true };
+          socket.data.tableMove = undefined;
+          socket.data.pos = toWorld(unit);
+          io.to(roomCode).emit("table:move", still);
+          return {};
+        }
         const move: TableMove = { playerId, x, y, jump, seated };
+        socket.data.pos = seated ? undefined : toWorld({ x, y });
         socket.data.tableMove = seated ? undefined : { ...move, jump: false };
         io.to(roomCode).emit("table:move", move);
         return {};
@@ -312,6 +351,20 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       });
     });
 
+    socket.on("night:act", (payload: AuthedPayload & { action: "peek" | "bow" | "rise" | "lower" }, ack: (result: AckPayload) => void) => {
+      runCommand(socket, "night:act", payload, ack, transaction => {
+        roomService.nightAct(payload.roomCode, payload.playerId, payload.sessionToken, payload.action, transaction);
+        return {};
+      });
+    });
+
+    socket.on("gun:draw", (payload: AuthedPayload, ack: (result: AckPayload) => void) => {
+      runCommand(socket, "gun:draw", payload, ack, transaction => {
+        roomService.drawGun(payload.roomCode, payload.playerId, payload.sessionToken, transaction);
+        return {};
+      });
+    });
+
     socket.on("assassin:choose", (payload: AuthedPayload & { targetId: string }, ack: (result: AckPayload) => void) => {
       runCommand(socket, "assassin:choose", payload, ack, transaction => {
         roomService.chooseAssassinTarget(payload.roomCode, payload.playerId, payload.sessionToken, payload.targetId, transaction);
@@ -362,10 +415,32 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
   });
 
   function returnToSeat(socket: Socket): void {
+    socket.data.pos = undefined;
     const move: TableMove | undefined = socket.data.tableMove;
     if (!move) return;
     socket.data.tableMove = undefined;
     io.to(socket.data.roomCode).emit("table:move", { ...move, seated: true });
+  }
+
+  /** Everyone who is not in their own chair is called back when a phase demands it. */
+  function callEveryoneBack(roomCode: string): void {
+    const room = rooms.getRoom(roomCode);
+    if (!room || !mustSit(room.phase)) return;
+    room.players.forEach((player, seat) => {
+      const socketId = playerSockets.get(player.id);
+      const peer = socketId ? io.sockets.sockets.get(socketId) : undefined;
+      if (!peer) return;
+      const unit = chair(room, seat);
+      peer.data.pos = toWorld(unit);
+      if (!peer.data.tableMove) return; // already resting at the table
+      peer.data.tableMove = undefined;
+      io.to(roomCode).emit("table:move", { playerId: player.id, x: unit.x, y: unit.y, seated: true, jump: false });
+      for (const id of io.sockets.adapter.rooms.get(roomCode) ?? []) {
+        if (id === socketId) continue;
+        const other = io.sockets.sockets.get(id);
+        if (other?.data.lean) other.emit("m", seat, seatPacket(unit));
+      }
+    });
   }
 
   function bindSocket(socketId: string, roomCode: string, playerId: string): void {
@@ -416,10 +491,11 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     // Send positions after the room roster, without putting motion into saved game state.
     if (previousPlayerId !== playerId) queueMicrotask(() => {
       if (playerSockets.get(playerId) !== socketId) return;
-      for (const player of rooms.getRoom(roomCode)?.players ?? []) {
+      const current = rooms.getRoom(roomCode);
+      for (const player of current?.players ?? []) {
         const peerId = playerSockets.get(player.id);
         const move = peerId && io.sockets.sockets.get(peerId)?.data.tableMove;
-        if (move) socket.emit("table:move", move);
+        if (move && !mustSit(current!.phase)) socket.emit("table:move", move);
       }
     });
   }
@@ -479,6 +555,7 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
     const room = rooms.getRoom(roomCode);
     if (!room) { voice.remove(roomCode); origins.delete(roomCode); return; }
     const voiceChanged = voice.update(room);
+    if (mustSit(room.phase)) callEveryoneBack(roomCode);
     const publicView = rooms.getPublicState(roomCode);
     for (const player of room.players) {
       const socketId = playerSockets.get(player.id);
@@ -555,6 +632,16 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
   }
 
   return { rooms, publish, close, isHealthy: () => !closing && persistence.healthy };
+}
+
+/** Where a player's chair is, in floor units (for walk packets). */
+function chair(room: { players: unknown[] }, seat: number) {
+  const spot = seatSpot(Math.max(0, seat), Math.max(1, room.players.length));
+  return toUnit(spot.x, spot.z);
+}
+
+function seatPacket(unit: { x: number; y: number }): WalkPacket {
+  return [Math.round(unit.x * 1000), Math.round(unit.y * 1000), 2];
 }
 
 function commandOwner(socket: Socket, event: string, token: unknown): string {

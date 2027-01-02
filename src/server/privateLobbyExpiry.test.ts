@@ -7,7 +7,22 @@ import { RoomStore } from "./infrastructure/roomStore";
 import { RoomPersistence } from "./infrastructure/roomPersistence";
 import { snapshotRoom,parseRoomSnapshot } from "./infrastructure/roomSnapshot";
 import { profile } from "../shared/tableProfile";
+import { DAWN_MS, LOOK_MS } from "../shared/night";
 const FIVE=300_000;
+/** Drives the table's opening night (look, bow, called looks, dawn) up to the first team phase. */
+function dawn(manager:RoomManager,code:string,players:{playerId:string;sessionToken:string}[]){
+ for(let guard=0;guard<40&&manager.getRoom(code)!.phase==="reveal";guard++){
+  const night=manager.getPublicState(code).night;
+  if(!night)break;
+  if(night.step==="peek"||night.step==="bow")for(const p of players)manager.nightAct(code,p.playerId,p.sessionToken,night.step);
+  else if(night.step==="dawn")vi.advanceTimersByTime(DAWN_MS+1);
+  else{
+   for(const p of players){const mine=manager.getPrivateState(code,p.playerId).night;if(mine?.called&&!mine.raised)manager.nightAct(code,p.playerId,p.sessionToken,"rise");}
+   if(manager.getPublicState(code).night?.looking)vi.advanceTimersByTime(LOOK_MS+1);
+  }
+ }
+ expect(manager.getRoom(code)!.phase).toBe("team");
+}
 describe("private lobby seat lease: five minutes offline only",()=>{
  let m:RoomManager;
  beforeEach(()=>{vi.useFakeTimers();vi.setSystemTime(1700000000000);m=new RoomManager([],undefined,{revealDurationMs:5,resultDurationMs:5,proposalResultDurationMs:5},{privateTable:true})});
@@ -90,7 +105,7 @@ describe("private lobby seat lease: five minutes offline only",()=>{
  });
  it("does not drop seats/identities/votes during play or result; a fresh five minutes starts on return to lobby",()=>{
   const players=users(5);const h=players[0];players.slice(1).forEach(p=>m.setPlayerReady(p.roomCode,p.playerId,p.sessionToken,true));
-  m.startRoom(h.roomCode,h.playerId,h.sessionToken);vi.advanceTimersByTime(10);const r=room(h.roomCode),lead=r.players[r.leaderIndex];m.proposeTeam(h.roomCode,lead.id,lead.sessionToken,r.players.slice(0,2).map(p=>p.id));
+  m.startRoom(h.roomCode,h.playerId,h.sessionToken);dawn(m,h.roomCode,players);const r=room(h.roomCode),lead=r.players[r.leaderIndex];m.proposeTeam(h.roomCode,lead.id,lead.sessionToken,r.players.slice(0,2).map(p=>p.id));
   const p=players.slice(1).find(u => m.getPrivateState(h.roomCode, u.playerId).role !== "assassin")!,role=r.players.find(x=>x.id===p.playerId)!.role;
   m.submitVote(p.roomCode,p.playerId,p.sessionToken,false);m.disconnectPlayer(p.playerId);vi.advanceTimersByTime(FIVE*3);
   expect(r.players).toHaveLength(5);expect(r.votes.get(p.playerId)).toBe(false);expect(r.players.find(x=>x.id===p.playerId)!.role).toBe(role);

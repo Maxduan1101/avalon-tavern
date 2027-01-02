@@ -1,7 +1,7 @@
 import { profileSchema } from "../shared/tableProfile";
-import { DASH_MS } from "../shared/parkour";
 import { MAX_TRAVEL_MS } from "../shared/walkPlan";
 import { AVATARS, GESTURES } from "../shared/tavern";
+import { sceneOpSchema } from "../shared/saloon";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RequestHandler } from "express";
 import proxyaddr from "proxy-addr";
@@ -114,13 +114,16 @@ const avatar = z.enum(AVATARS);
 const coordinate = z.number().min(0).max(1);
 const startCoord = z.int().min(0).max(1000);
 const endCoord = z.int().min(-2000).max(3000);
+// Flags: 1 jumping, 2 seated. A seated pose carries no route.
+const walkFlags = [0, 1, 2, 3];
 const schemas: Record<string, z.ZodType> = {
   m: z.union([
-    z.tuple([startCoord, startCoord, z.int().min(0).max(3)]),
-    z.tuple([startCoord, startCoord, z.literal([0,1,4,5,8,9,12,13]),
-      endCoord, endCoord, z.int().min(1).max(MAX_TRAVEL_MS)]).refine(p => !(p[2] & 8) || p[5] <= DASH_MS),
+    z.tuple([startCoord, startCoord, z.literal(walkFlags)]),
+    z.tuple([startCoord, startCoord, z.literal(walkFlags.filter(flag => !(flag & 2))),
+      endCoord, endCoord, z.int().min(1).max(MAX_TRAVEL_MS)]),
   ]),
   g: z.strictObject({ gesture: z.enum(GESTURES) }),
+  s: sceneOpSchema,
   "room:create": z.strictObject({ name, targetPlayerCount: z.number().int().min(5).max(10).optional(), avatar: avatar.optional() }),
   "room:join": z.strictObject({ name, roomCode, avatar: avatar.optional() }),
   "room:addAI": z.strictObject({ ...auth, count: z.number().int().min(1).max(9) }),
@@ -134,8 +137,9 @@ const schemas: Record<string, z.ZodType> = {
   "vote:submit": z.strictObject({ ...auth, approved: z.boolean() }),
   "mission:submit": z.strictObject({ ...auth, failed: z.boolean() }),
   "assassin:choose": z.strictObject({ ...auth, targetId: playerId }),
+  "night:act": z.strictObject({ ...auth, action: z.enum(["peek", "bow", "rise", "lower"]) }),
 };
-for (const event of ["room:rejoin", "room:sync", "room:start", "room:dissolve", "room:restart", "room:leave", "team:withdraw", "speech:end", "voice:join"]) schemas[event] = z.strictObject(auth);
+for (const event of ["room:rejoin", "room:sync", "room:start", "room:dissolve", "room:restart", "room:leave", "team:withdraw", "speech:end", "voice:join", "gun:draw"]) schemas[event] = z.strictObject(auth);
 schemas["clock:sync"] = z.strictObject({});
 schemas["command:status"] = z.strictObject({
   requestId: z.string().regex(/^r_[a-f0-9]{32}$/), event: z.enum(COMMAND_EVENTS),

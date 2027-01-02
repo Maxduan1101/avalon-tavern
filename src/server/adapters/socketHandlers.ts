@@ -169,6 +169,14 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
       return { playerId, roomCode, room };
     }
 
+    // The ledger is read on demand, never sent with room frames or movement.
+    socket.on("leaderboard:get", ({ page }: { page: number }, ack: (result: unknown) => void) => {
+      runAck(ack, () => {
+        liveSeat();
+        return persistence.leaderboard(page);
+      });
+    });
+
     function gestureAtTable(roomCode: string, playerId: string, gesture: Gesture) {
       if (!gestures.take(playerId)) throw new GameError("RATE_LIMITED", "动作太快啦，稍等一下。");
       const event: TableGesture = { playerId, gesture };

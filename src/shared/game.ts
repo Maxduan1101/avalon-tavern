@@ -4,7 +4,7 @@ export type ServantVariant = "male" | "female";
 export const FACTION_NAMES: Record<Side, string> = { good: "守誓者", evil: "藏锋者" };
 export type RoomPhase = "lobby" | "reveal" | "team" | "vote" | "proposalResult" | "mission" | "missionResult" | "speech" | "assassin" | "result";
 export type Winner = "good" | "evil";
-export type RoleKnowledgeKind = "evilPlayers" | "merlinCandidates" | "evilCompanions" | "oberon" | "none";
+export type RoleKnowledgeKind = "evilPlayers" | "merlinCandidates" | "evilCompanions" | "kin" | "oberon" | "none";
 export interface RoleKnowledgeInfo {
   kind: RoleKnowledgeKind;
   playerIds: string[];
@@ -13,6 +13,8 @@ export type WinnerReasonKind = "missionFailure" | "assassinHit" | "assassinMiss"
 export interface WinnerDetails {
   kind: WinnerReasonKind;
   targetPlayerId?: string;
+  /** Who pulled the trigger, when a revolver decided the match. */
+  shooterId?: string;
 }
 
 // Reuse the public score and rejection count, including after a saved game is restored.
@@ -65,6 +67,14 @@ export interface QuestHistoryEntry {
 
 export interface PublicRoomState {
   tableRules?: import("./tableProfile").TableProfile;
+  /** House rules that count in the current match, after contradictions were settled. */
+  house?: import("./houseRules").HouseRuleId[];
+  /** Present during the opening night. Never says who was called or who looked up. */
+  night?: PublicNight | null;
+  /** Someone is pointing the revolver. `early` means it came out before the finale. */
+  gun?: { holder: string; early: boolean } | null;
+  /** The living part of the hall: lamp, record, fire, cat, darts and every glass on the tables. */
+  scene?: import("./saloon").TableScene;
   phaseId: string;
   revision?: number;
   instanceId?: string;
@@ -100,8 +110,35 @@ export interface PublicRoomState {
   } | null;
 }
 
+export interface PublicNight {
+  step: import("./night").NightStep;
+  /** Players who finished looking at their card, or who lowered their head. */
+  done: string[];
+  /** Waiting for a friend to reconnect, so nobody misses their one look. */
+  paused: boolean;
+  /** How many of the called players have raised their head (a count, never names). */
+  raised: number;
+  /** The look is underway: heads will come back down on their own. */
+  looking: boolean;
+  /** Told at dawn: how many people raised their head without being called. */
+  restless: number;
+}
+
+/** Sent to one player, only while the raven is calling them. */
+export interface PrivateNight {
+  called: boolean;
+  raised: boolean;
+  /** Empty until the player raises their own head. */
+  lit: string[];
+  flame: import("./night").Flame | null;
+}
+
 export interface PrivatePlayerState {
   playerId: string;
+  night?: PrivateNight | null;
+  /** The revolver is in this player's drawer. */
+  armed?: boolean;
+  canDraw?: boolean;
   role: RoleKey | null;
   roleName: string | null;
   side: Side | null;
@@ -253,6 +290,7 @@ export function getRequiredSuccesses(playerCount: number, questIndex: number): n
 export function getRoleKnowledge(
   current: { id: string; name: string; role: RoleKey },
   players: Array<{ id: string; name: string; role: RoleKey }>,
+  kin?: Readonly<Record<string, readonly string[]>>,
 ): string {
   const evilPlayers = players.filter((player) => ROLE_DEFS[player.role].side === "evil");
 
@@ -276,6 +314,11 @@ export function getRoleKnowledge(
   if (current.role === "oberon") {
     return "你不认识其他反方玩家，他们也不知道你。";
   }
+  const friends = current.role === "servant" ? kin?.[current.id] : undefined;
+  if (friends?.length) {
+    const names = players.filter(player => player.id !== current.id && friends.includes(player.id)).map(player => player.name);
+    return names.length ? `你认出的平民同伴：${names.join("、")}。` : "你没有额外初始信息。";
+  }
 
   return "你没有额外初始信息。";
 }
@@ -283,6 +326,7 @@ export function getRoleKnowledge(
 export function getRoleKnowledgeInfo(
   current: { id: string; role: RoleKey },
   players: Array<{ id: string; role: RoleKey }>,
+  kin?: Readonly<Record<string, readonly string[]>>,
 ): RoleKnowledgeInfo {
   const evilPlayers = players.filter((player) => ROLE_DEFS[player.role].side === "evil");
   if (current.role === "merlin") {
@@ -295,6 +339,8 @@ export function getRoleKnowledgeInfo(
     return { kind: "evilCompanions", playerIds: evilPlayers.filter((player) => player.id !== current.id && player.role !== "oberon").map((player) => player.id) };
   }
   if (current.role === "oberon") return { kind: "oberon", playerIds: [] };
+  const friends = current.role === "servant" ? kin?.[current.id] : undefined;
+  if (friends?.length) return { kind: "kin", playerIds: players.filter(player => player.id !== current.id && friends.includes(player.id)).map(player => player.id) };
   return { kind: "none", playerIds: [] };
 }
 

@@ -18,7 +18,6 @@ export interface MovePose {
   x: number;
   y: number;
   jump: boolean;
-  dash?: boolean;
   seated: boolean;
   route?: import("./walkPlan").Route;
 }

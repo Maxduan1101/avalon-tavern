@@ -1,5 +1,6 @@
 import type { Avatar } from "../../shared/tavern";
 import type { JoinResult, RemovedPlayer, SessionSyncResult } from "../domain/roomContracts";
+import type { SceneEcho, SceneOp } from "../../shared/saloon";
 
 /**
  * The application layer depends on the room use-cases, not on the concrete
@@ -23,6 +24,9 @@ export interface RoomCommandPort {
   withdrawTeam(code: string, playerId: string, token: string): void;
   submitVote(code: string, playerId: string, token: string, approved: boolean): void;
   submitMission(code: string, playerId: string, token: string, failed: boolean): void;
+  nightAct(code: string, playerId: string, token: string, action: "peek" | "bow" | "rise" | "lower"): boolean;
+  drawGun(code: string, playerId: string, token: string): void;
+  saloonAct(code: string, playerId: string, pos: { x: number; z: number } | undefined, op: SceneOp): SceneEcho;
   chooseAssassinTarget(code: string, playerId: string, token: string, targetId: string): void;
   endSpeech(code: string, playerId: string, token: string): void;
   disconnectPlayer(playerId: string): string | null;

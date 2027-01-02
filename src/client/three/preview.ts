@@ -9,13 +9,18 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
   const gl=canvas.getContext("webgl2");
   if(!gl) { host.dataset.preview="flat"; return; }
   const gpu=new T.WebGLRenderer({canvas,context:gl,antialias:true,alpha:false});
+  gpu.toneMapping=T.ACESFilmicToneMapping;
+  gpu.toneMappingExposure=1.03;
+  // Keep baked contact shadows on touch devices without an extra render pass.
+  gpu.shadowMap.enabled=matchMedia("(pointer:fine)").matches;
+  gpu.shadowMap.type=T.PCFShadowMap;
   const scene=new T.Scene(),cam=new T.PerspectiveCamera(36,1,.1,35);
-  scene.background=new T.Color(0x251718);
-  scene.fog=new T.Fog(0x230e17,7.6,17);
-  const walls=lightRoom(scene);
+  scene.background=new T.Color(0x0b1826);
+  scene.fog=new T.Fog(0x1a334b,8.25,19);
+  const {walls,key}=lightRoom(scene);
   for (const wall of walls)wall.visible=wall.userData.wall!=="south";
-  const backdrop=new T.DirectionalLight(0xffb76d,1.96);
-  backdrop.position.set(-2,1,-3);
+  const backdrop=new T.DirectionalLight(0xffdfbf,.93);
+  backdrop.position.set(2,1,3);
   scene.add(backdrop);
   const models=new Map<Avatar,Actor>();
   const model=(avatar:Avatar)=>{
@@ -26,7 +31,8 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
     }
     return models.get(avatar)!;
   };
-  const shadows=[contact(),contact(),contact()];
+  const shadow=contact();
+  const shadows=[shadow,shadow.clone(),shadow.clone()];
   scene.add(...shadows);
   const entry=host.closest(".inn-entry")!;
   const portrait=matchMedia("(max-width:720px),(max-aspect-ratio:11/10)");
@@ -65,6 +71,7 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
     }
     host.dataset.preview="flat";
     canvas.remove();
+    key.shadow.dispose();
     disposeAssets(scene);
     gpu.dispose();
   }
@@ -102,9 +109,9 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
       const u=T.MathUtils.clamp((now-jumpAt)/(350+hop*240),0,1);
       const jump=i===0?hop*4*u*(1-u):0;
       const x=side*1.47,z=i===0?.32:-.65;
-      guy.root.position.set(x,1.174+.45*jump,z);
+      guy.root.position.set(x,1.146+.45*jump,z);
       guy.root.scale.setScalar(i===0?1:.83);
-      shadows[i].position.set(x,1.152,z);
+      shadows[i].position.set(x,1.144,z);
       shadows[i].scale.setScalar((i===0?1:.83)*(1-.24*jump));
       const t=reduce?800:now;
       guy.animate(t,dt,i,false,i===0?angle:-side*.51,0,jump,0);

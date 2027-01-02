@@ -1,8 +1,9 @@
 import { getProposalRejectionThreshold, getRequiredFails, lockedEvilWin, type PublicRoomState, type QuestHistoryEntry, type RoomPhase } from "../../shared/game";
 
-// Private tables let the assassin finish a live game before the usual endgame.
-export function assassinationOpen(room: Pick<PublicRoomState, "phase" | "score" | "rejectCount" | "tableRules">): boolean {
-  return room.phase === "assassin" || (!!room.tableRules && room.phase !== "lobby" &&
+// Private tables let the assassin finish a live game before the usual endgame,
+// but only after drawing the revolver. The finale hands the gun over by itself.
+export function assassinationOpen(room: Pick<PublicRoomState, "phase" | "score" | "rejectCount" | "tableRules" | "gun">): boolean {
+  return room.phase === "assassin" || (!!room.tableRules && !!room.gun && room.phase !== "lobby" &&
     room.phase !== "result" && !lockedEvilWin(room));
 }
 

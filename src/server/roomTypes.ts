@@ -1,5 +1,7 @@
 import type { QuestHistoryEntry, RoleKey, RoomPhase, ServantVariant, TimerKind, Winner, WinnerDetails } from "../shared/game";
 import type { RoomRecoveryState } from "./roomRecovery";
+import type { HouseRuleId } from "../shared/houseRules";
+import type { NightInternal } from "./nightEngine";
 
 export interface PlayerInternal {
   id: string;
@@ -20,6 +22,16 @@ export interface PlayerInternal {
 export interface RoomInternal {
   tableRules?: import("../shared/tableProfile").TableProfile;
   profiles?: Record<string, import("../shared/tableProfile").TableProfile>;
+  /** House rules settled for the current match (table rooms only). */
+  house?: HouseRuleId[];
+  /** Opening night in progress. Table rooms only; cleared at dawn or on restart. */
+  night?: NightInternal;
+  /** Who each plain villager recognises (house rule "kin"/"kinAll"). Lives for one match. */
+  kin?: import("../shared/night").Kin;
+  /** Who is holding the revolver and whether it came out before the finale. */
+  gun?: { holder: string; early: boolean } | null;
+  /** Drinks and ambience. Ephemeral: never saved. */
+  saloon?: import("./saloon").RoomSaloon;
   phaseId: string;
   revision: number;
   instanceId?: string;

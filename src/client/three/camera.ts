@@ -1,159 +1,395 @@
 import * as T from "three";
-import { DECK, PADS } from "../../shared/parkour";
-import { inBounds, type TavernMotion } from "../tavernMotion";
+import { BAR, ROOM, SPOTS, TABLE, toUnit, seatSpot, settle, type Spot } from "../../shared/floorPlan";
 
 const clamp = T.MathUtils.clamp;
-const dist = 17;
-const flat = new T.Plane(new T.Vector3(0,1,0),0);
-const felt = new T.Plane(flat.normal,-1.16);
+const pi = Math.PI;
+const floor = new T.Plane(new T.Vector3(0, 1, 0), 0);
 const ray = new T.Raycaster();
 const hit = new T.Vector3();
-const targets = PADS.map(p=>new T.Sphere(new T.Vector3(p.x,DECK+p.h,p.z),p.r*1.1));
-const dice = new T.Sphere(new T.Vector3(-1.18,1.27,1.825),.34);
+
+/** Where the camera is and what the player is doing with it. */
+export type CameraMode = "seat" | "overview" | "follow" | "mix" | "aim";
+
+const EYE = 2.64;
+const SEAT_DISTANCE = TABLE.seat + 1.88;
+const PITCH_SEAT = .18;   // glancing down from your seat at the table, with the neighbours in frame
+const PITCH_TOP = .84;   // high enough to see the felt and low enough to recognise faces
+const PITCH_FOLLOW = .27;
+
+/**
+ * Yaw convention shared with the motion code: a camera with `yaw` faces
+ * (-sin yaw, -cos yaw) and its right hand points (cos yaw, -sin yaw).
+ * A chair at angle `a` sits at (r sin a, -r cos a), so its inward yaw is pi - a.
+ */
+export const inwardYaw = (angle: number) => pi - angle;
 
 export class View {
-  readonly camera = new T.PerspectiveCamera(32,1,.15,55);
-  yaw=0;
-  following=false;
-  private pitch=0;
-  private zoom=1;
-  private target = new T.Vector3(0,1,0);
-  private abort=new AbortController();
-  private fingers = new Map<number,T.Vector2>();
-  private drag=false;
+  readonly camera = new T.PerspectiveCamera(42, 1, .08, 60);
+  /** Camera facing, used by the motion module to turn stick input into a heading. */
+  yaw = pi;
+  readonly live = true;
+  mode: CameraMode = "seat";
+  /** 0 = at the chair, 1 = full overview; fractional while easing. */
+  private lift = 0;
+  private liftTarget = 0;
+  private lookYaw = 0;
+  private lookPitch = 0;
+  private orbit = 0;
+  private orbitPitch = 0;
+  private pitch = PITCH_TOP;
+  private seatIndex = 0;
+  private seatCount = 1;
+  private position = new T.Vector3(0, EYE, TABLE.seat + .6);
+  private target = new T.Vector3(0, 1.05, 0);
+  private aimAz = 0;
+  private aimEl = 0;
+  private abort = new AbortController();
+  private fingers = new Map<number, T.Vector2>();
+  private pinchLimit = 1;
+  private drag = false;
   private origin = new T.Vector2();
-  private stage?:HTMLElement;
-  private button:HTMLElement|null=null;
-  private previousZoom=1;
-  private seatAngle=0;
+  private stage?: HTMLElement;
+  private button: HTMLElement | null = null;
+  private width = 1;
+  private height = 1;
+  private reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** Called with a walkable world point when the floor is tapped. */
+  onFloor?: (x: number, z: number) => void;
+  /** Dragging in aim mode reports a screen delta. */
+  onAimDrag?: (dx: number, dy: number) => void;
+  /** Rotation applied by the mixing close-up, driven by a drag. */
+  mixTurn = 0;
+  private wide = 0;
+  private wideTarget = 0;
+  get roomView() { return this.mode === "overview" && this.wide > .2; }
+  // The outer zoom looks across the room towards the bar. Preserve any manual pan.
+  private get overheadYaw() {
+    const turn = .24 - this.seatYaw;
+    return this.yaw + this.wide * Math.atan2(Math.sin(turn), Math.cos(turn));
+  }
 
-  constructor(private motion:TavernMotion,private destination:(x:number,z:number)=>void) {}
-
+  /** Own chair position in floor-square coordinates (the server's seat). */
   seat() {
-    return {x:.5+.372*Math.sin(this.seatAngle),y:.5-.372*Math.cos(this.seatAngle)};
+    const spot = seatSpot(this.seatIndex, this.seatCount);
+    return toUnit(spot.x, spot.z);
   }
 
-  bind(stage:HTMLElement,angle:number) {
-    if (this.yaw===-this.seatAngle) this.yaw=-angle;
-    this.seatAngle=angle;
-    const play=stage.closest<HTMLElement>(".inn-play")!;
-    this.button=play.querySelector("[data-camera=follow]");
-    this.button?.setAttribute("aria-pressed",String(this.following));
-    if(stage===this.stage) return;
-    this.dispose();
-    this.stage=stage;
-    this.abort=new AbortController();
-    const signal=this.abort.signal;
-    play.addEventListener("click",e=>{
-      if(this.drag && e.detail && stage.contains(e.target as Element) && !(e.target as Element).closest("button")){
-        e.stopImmediatePropagation();
-        this.drag=false;
-        return;
-      }
-      const action=(e.target as Element).closest<HTMLElement>("[data-camera]")?.dataset.camera;
-      if(action==="reset"||action==="follow" && this.following) this.reset();
-      else if(action==="follow"){
-        this.following=true;
-        this.yaw=-this.seatAngle;
-        this.pitch=-.18;
-        this.zoom=2.05;
-        this.button?.setAttribute("aria-pressed","true");
-      } else if(action) this.changeZoom(action==="plus"?1.16:1/1.16);
-    },{capture:true,signal});
-    stage.addEventListener("wheel",e=>{
-      if(!e.ctrlKey && document.body.scrollHeight > window.innerHeight+40 && !e.shiftKey) return;
-      e.preventDefault();
-      this.changeZoom(Math.exp(-e.deltaY*.0016));
-    },{passive:false,signal});
-    stage.addEventListener("pointerdown",e=>{
-      if(e.button!==0 || (e.target as Element).closest("button")) return;
-      const point=new T.Vector2(e.clientX,e.clientY);
-      if(!this.fingers.size){
-        this.drag=false;
-        this.origin.copy(point);
-      } else this.drag=true;
-      this.fingers.set(e.pointerId,point);
-      if(!(e.target as Element).closest(".player-card")) stage.setPointerCapture(e.pointerId);
-    },{signal});
-    stage.addEventListener("pointermove",e=>{
-      const old=this.fingers.get(e.pointerId);
-      if(!old) return;
-      const next=new T.Vector2(e.clientX,e.clientY);
-      if(!this.drag && next.distanceTo(this.origin)<6) return;
-      this.drag=true;
-      if(!stage.hasPointerCapture(e.pointerId)) stage.setPointerCapture(e.pointerId);
-      if(this.fingers.size>1) {
-        const other=Array.from(this.fingers.values()).find(v=>v!==old)!;
-        this.changeZoom(next.distanceTo(other)/Math.max(1,old.distanceTo(other)));
-      } else {
-        this.yaw-=(next.x-old.x)*4.4/stage.clientWidth;
-        this.pitch=clamp(this.pitch+(next.y-old.y)*2.1/stage.clientHeight,-.4,.55);
-      }
-      old.copy(next);
-    },{signal});
-    window.addEventListener("pointercancel",e=>this.fingers.delete(e.pointerId),{signal});
-    window.addEventListener("pointerup",e=>{
-      if(!this.fingers.delete(e.pointerId) || this.drag || !stage.contains(e.target as Element)) return;
-      const card=(e.target as Element).closest(".player-card");
-      if(card || (e.target as Element).closest("button"))return;
-      this.walk(e.clientX,e.clientY);
-    },{signal});
+  get seatYaw() { return inwardYaw(2 * pi * this.seatIndex / this.seatCount); }
+  /** Facing from the camera's point of view (follow rig) or the chair (seated rig). */
+  get heading() { return this.mode === "follow" ? this.yaw + this.orbit : this.mode === "overview" ? this.overheadYaw : this.seatYaw + this.lookYaw; }
+  /** The local actor's facing: toward the table when seated or aiming, along the camera when walking. */
+  get actorYaw() { return this.mode === "follow" ? this.yaw + pi : this.seatYaw + pi; }
+
+  setSeat(index: number, count: number) {
+    if (index === this.seatIndex && count === this.seatCount) return;
+    this.seatIndex = index;
+    this.seatCount = Math.max(1, count);
+    this.lookYaw = 0;
+    this.lookPitch = 0;
+    this.orbit = 0;
+    this.yaw = this.mode === "follow" ? this.yaw : this.seatYaw;
   }
 
-  private changeZoom(factor:number){
-    this.zoom=clamp(this.zoom*factor,this.following?1.35:.78,this.following?2.9:1.7);
+  setMode(mode: CameraMode) {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    if (mode !== "overview") this.liftTarget = this.lift = this.wideTarget = this.wide = 0;
+    if (mode === "seat") this.yaw = this.seatYaw;
+    if (mode === "overview") { this.pitch = PITCH_TOP; this.yaw = this.seatYaw; }
+    if (mode === "follow") { this.orbit = 0; this.orbitPitch = 0; this.yaw = this.seatYaw + this.lookYaw; }
+    if (mode === "mix") this.mixTurn = 0;
+    if (mode === "aim") { this.aimAz = 0; this.aimEl = 0; }
+    this.sync();
   }
 
-  reset(){
-    this.following=false;
-    this.button?.setAttribute("aria-pressed","false");
-    this.yaw=-this.seatAngle;
-    this.pitch=0;
-    this.zoom=1;
+  /** The follow button lights up while the camera is raised off the chair. */
+  private sync() {
+    this.button?.setAttribute("aria-pressed", String(this.raised));
   }
 
-  private walk(x:number,y:number){
-    ray.setFromCamera(new T.Vector2(x/innerWidth*2-1,1-y/innerHeight*2),this.camera);
-    if (this.stage?.hasAttribute("data-roaming")) {
-      const pad = targets.findIndex(target=>ray.ray.intersectsSphere(target));
-      if (pad>=0) {
-        this.motion.jumpTo(pad);
-        return;
-      }
+  raisable() { return this.mode === "seat" || this.mode === "overview"; }
+  get raised() { return this.liftTarget > 0; }
+  /** How far the camera is off the chair right now, 0..1. */
+  get elevation() { return this.raisable() ? this.lift : 0; }
+
+  /** Pull the camera up to the overview or settle it back into the chair. */
+  raise(up: boolean) {
+    if (up && this.mode === "follow") {
+      this.setMode("overview");
+      this.lift = 1;
     }
-    if(ray.ray.intersectsSphere(dice)){
-      this.stage?.closest(".inn-play")?.querySelector<HTMLButtonElement>("[data-gesture=dice]")?.click();
+    if (!this.raisable()) return;
+    this.wideTarget = 0;
+    this.liftTarget = up ? 1 : 0;
+    this.mode = up ? "overview" : "seat";
+    if (up) { this.pitch = PITCH_TOP; this.yaw = this.seatYaw; this.lookYaw = 0; }
+    this.sync();
+  }
+
+  reset() {
+    this.lookYaw = 0; this.lookPitch = 0; this.orbit = 0; this.orbitPitch = 0;
+    if (this.raisable()) this.raise(false);
+    else if (this.mode === "aim") { this.aimAz = 0; this.aimEl = 0; }
+  }
+
+  bind(stage: HTMLElement) {
+    if (stage === this.stage) {
+      this.button = stage.closest(".inn-play")?.querySelector("[data-camera=follow]") ?? null;
+      this.sync();
       return;
     }
-    if(!ray.ray.intersectPlane(felt,hit))return;
-    if(Math.hypot(hit.x,hit.z)>3 && !ray.ray.intersectPlane(flat,hit))return;
-    const dest=inBounds(.5+hit.x/10,.5+hit.z/10);
-    this.motion.walkTo(dest);
-    this.destination((dest.x-.5)*10,(dest.y-.5)*10);
+    this.dispose();
+    this.stage = stage;
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    const play = stage.closest<HTMLElement>(".inn-play");
+    this.button = play?.querySelector("[data-camera=follow]") ?? null;
+    this.sync();
+    play?.addEventListener("click", event => {
+      if (this.drag && (event as MouseEvent).detail && stage.contains(event.target as Element) && !(event.target as Element).closest("button")) {
+        event.stopImmediatePropagation();
+        this.drag = false;
+        return;
+      }
+      const action = (event.target as Element).closest<HTMLElement>("[data-camera]")?.dataset.camera;
+      if (!action) return;
+      if (action === "reset") this.reset();
+      else if (action === "follow") this.raise(!this.raised);
+      else if (action === "minus") {
+        if (this.raised) this.wideTarget = 1;
+        else this.raise(true);
+      } else if (action === "plus") {
+        if (this.wideTarget > 0) this.wideTarget = 0;
+        else this.raise(false);
+      }
+    }, { capture: true, signal });
+    stage.addEventListener("wheel", event => {
+      if (this.mode === "aim" || this.mode === "mix") return;
+      event.preventDefault();
+      if (this.mode === "seat" || this.mode === "overview") {
+        // Scrolling up zooms in toward the chair, scrolling down pulls back to the whole table.
+        const closer = event.deltaY < 0;
+        const zoom = clamp(this.liftTarget + this.wideTarget + (closer ? -.5 : .5), 0, 2);
+        this.liftTarget = Math.min(zoom, 1);
+        this.wideTarget = Math.max(zoom - 1, 0);
+        this.mode = this.liftTarget > 0 ? "overview" : "seat";
+        if (!closer && this.mode === "overview") { this.pitch = PITCH_TOP; if (!this.lookYaw) this.yaw = this.seatYaw; }
+        this.sync();
+      } else if (this.mode === "follow") {
+        this.orbitPitch = clamp(this.orbitPitch + event.deltaY * .0012, -.3, .5);
+      }
+    }, { passive: false, signal });
+    stage.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || (event.target as Element).closest("button,[data-table-hit]")) return;
+      const point = new T.Vector2(event.clientX, event.clientY);
+      if (!this.fingers.size) { this.drag = false; this.origin.copy(point); }
+      else this.drag = true;
+      // Let a single pinch stop at the playable table before hiding the nameplates.
+      if (this.fingers.size === 1) this.pinchLimit = this.liftTarget === 1 ? 2 : 1;
+      this.fingers.set(event.pointerId, point);
+      if (!(event.target as Element).closest(".player-card[role=button]")) stage.setPointerCapture(event.pointerId);
+    }, { signal });
+    stage.addEventListener("pointermove", event => {
+      const old = this.fingers.get(event.pointerId);
+      if (!old) return;
+      const next = new T.Vector2(event.clientX, event.clientY);
+      const dx = next.x - old.x, dy = next.y - old.y;
+      if (!this.drag && next.distanceTo(this.origin) < 6) return;
+      this.fingers.set(event.pointerId, next);
+      this.drag = true;
+      if (!stage.hasPointerCapture(event.pointerId)) stage.setPointerCapture(event.pointerId);
+      if (this.fingers.size > 1) {
+        const other = Array.from(this.fingers.entries()).find(([id]) => id !== event.pointerId)?.[1];
+        if (!other) return;
+        // Pinch inward to pull back. Keep the previous pointer until both distances are known.
+        const scale = old.distanceTo(other) / Math.max(1, next.distanceTo(other));
+        if (this.raisable()) {
+          const zoom = clamp(this.liftTarget + this.wideTarget + (scale - 1) * 2.2, 0, this.pinchLimit);
+          this.liftTarget = Math.min(zoom, 1);
+          this.wideTarget = Math.max(zoom - 1, 0);
+          this.mode = this.liftTarget > 0 ? "overview" : "seat";
+          this.sync();
+        } else if (this.mode === "follow") this.orbitPitch = clamp(this.orbitPitch + (scale - 1) * 1.4, -.3, .5);
+      } else if (this.mode === "aim") {
+        this.onAimDrag?.(dx / this.width, dy / this.height);
+      } else if (this.mode === "seat") {
+        this.lookYaw -= dx * 3.15 / this.width;
+        this.lookPitch = clamp(this.lookPitch + dy * 1.4 / this.height, -.4, .32);
+      } else if (this.mode === "overview") {
+        this.yaw -= dx * 3.4 / this.width;
+        this.pitch = clamp(this.pitch + dy * 1.2 / this.height, .76, 1.35);
+      } else if (this.mode === "follow") {
+        this.orbit -= dx * 2.8 / this.width;
+        this.orbitPitch = clamp(this.orbitPitch + dy * 1.4 / this.height, -.3, .5);
+      } else if (this.mode === "mix") {
+        this.mixTurn = clamp(this.mixTurn - dx * 4 / this.width, -.6, .6);
+      }
+    }, { signal });
+    window.addEventListener("pointerup", event => {
+      if (!this.fingers.delete(event.pointerId)) return;
+
+      if (this.drag || this.fingers.size || !stage.contains(event.target as Element)) return;
+      if ((event.target as Element).closest(".player-card[role=button],button,[data-table-hit]")) return;
+      if (this.mode !== "seat" && this.mode !== "overview" && this.mode !== "follow") return;
+      this.walk(event.clientX, event.clientY);
+    }, { signal });
+    window.addEventListener("pointercancel", event => { this.fingers.delete(event.pointerId); }, { signal });
   }
 
-  update(rect:DOMRect,focus:T.Vector3|undefined,dt:number){
-    const {width:w,height:h}=rect;
-    const mobile=w/h<1.1;
-    const pitch=clamp((mobile?.82:.615)+this.pitch,.29,1.26);
-    const k=1-Math.exp(-dt*10);
-    if(this.following && focus) {
-      this.target.lerp(new T.Vector3(focus.x,focus.y+1.27,focus.z),k);
-    } else this.target.lerp(new T.Vector3(0,1,0),k);
-    this.previousZoom+=(this.zoom-this.previousZoom)*k;
-    if(Math.abs(this.zoom-this.previousZoom)<.001)this.previousZoom=this.zoom;
-    const height=Math.max(mobile?8.45:7.94,10.32*h/w)/this.previousZoom;
-    const cam=this.camera;
-    cam.fov=T.MathUtils.radToDeg(2*Math.atan(.5*height/dist));
-    cam.position.setFromSphericalCoords(dist,Math.PI/2-pitch,this.yaw).add(this.target);
-    cam.lookAt(this.target);
-    cam.setViewOffset(w,h,-rect.left,-rect.top,innerWidth,innerHeight);
+  // Rendering fills the viewport. setViewOffset shifts the principal point into the stage.
+  private fullWidth = 1;
+  private fullHeight = 1;
+  private ndc(clientX: number, clientY: number) {
+    return new T.Vector2(clientX / this.fullWidth * 2 - 1, 1 - clientY / this.fullHeight * 2);
+  }
+
+  private walk(clientX: number, clientY: number) {
+    const ndc = this.ndc(clientX, clientY);
+    ray.setFromCamera(ndc, this.camera);
+    if (!ray.ray.intersectPlane(floor, hit)) return;
+    // Tapping the table walks up to its rim rather than into it.
+    const r = Math.hypot(hit.x, hit.z), rim = TABLE.seat + .58 + .42 + .04;
+    if (r < rim) { hit.x *= rim / Math.max(r, .001); hit.z *= rim / Math.max(r, .001); }
+    const spot = settle(hit.x, hit.z);
+    this.onFloor?.(spot.x, spot.z);
+  }
+
+  /** First hit among objects under a screen position, for picking the card, glasses and the gun. */
+  pick(clientX: number, clientY: number, objects: T.Object3D[]) {
+    const ndc = this.ndc(clientX, clientY);
+    ray.setFromCamera(ndc, this.camera);
+    return ray.intersectObjects(objects, true)[0];
+  }
+
+  aim() { return { az: this.aimAz, el: this.aimEl }; }
+  nudgeAim(dAz: number, dEl: number) {
+    this.aimAz = clamp(this.aimAz + dAz, -1.42, 1.42);
+    this.aimEl = clamp(this.aimEl + dEl, -.6, .55);
+  }
+
+  /** World anchor of an interaction spot (for close-up targets and prompts). */
+  static spot(spot: Spot) {
+    const s = SPOTS[spot];
+    return new T.Vector3(s.x, 0, s.z);
+  }
+
+  /**
+   * `rect` is the stage box; `fullWidth`/`fullHeight` are the canvas size. When the stage is
+   * narrower than the canvas or sits off to one side (panel open), the lens is shifted so the
+   * table is centred on the stage, not on the window.
+   */
+  update(rect: DOMRect, focus: T.Vector3 | undefined, dt: number, fullWidth = rect.width, fullHeight = rect.height) {
+    this.width = Math.max(1, rect.width);
+    this.height = Math.max(1, rect.height);
+    const cam = this.camera;
+    const dx = (fullWidth - rect.width) * .5 - rect.left;
+    const dy = (fullHeight - rect.height) * .5 - rect.top;
+    this.fullWidth = fullWidth;
+    this.fullHeight = fullHeight;
+    const k = this.reduced ? 1 : 1 - Math.exp(-dt * 9);
+    this.lift += (this.liftTarget - this.lift) * k;
+    this.wide += (this.wideTarget - this.wide) * k;
+    if (Math.abs(this.liftTarget - this.lift) < .002) this.lift = this.liftTarget;
+    // Frame the actual play area. A portrait screen needs extra horizontal room.
+    const crowd = clamp((this.seatCount - 6) / 4, 0, 1);
+    // At a crowded table the two nearest heads otherwise cover the next pair of seats.
+    const eyeHeight = EYE + crowd * (.76 + .64 * crowd);
+    const chairPitch = PITCH_SEAT + crowd * (.12 + .13 * crowd);
+    const close = Math.min(this.width * (.57 - .046 * crowd * crowd), this.height * 1.32, fullHeight * 1.18);
+    const far = Math.min(this.width * 1.25, this.height * 1.49) * (1 - this.wide * .39);
+    const other = this.mode === "mix" ? Math.min(this.width * 1.04, this.height * 1.24) :
+      this.mode === "follow" ? Math.min(this.width * .86, this.height * .93) : close;
+    const blend = this.lift * this.lift * (3 - 2 * this.lift);
+    const focal = T.MathUtils.lerp(other, far, blend);
+    const fov = T.MathUtils.radToDeg(2 * Math.atan(fullHeight * .5 / Math.max(1, focal)));
+    if (cam.fov !== fov || cam.aspect !== fullWidth / fullHeight || !cam.view?.enabled ||
+        cam.view.offsetX !== dx || cam.view.offsetY !== dy || cam.view.fullWidth !== fullWidth || cam.view.fullHeight !== fullHeight) {
+      cam.fov = fov;
+      cam.setViewOffset(fullWidth, fullHeight, dx, dy, fullWidth, fullHeight);
+    }
+    const lerpTo = (want: T.Vector3, rate = k) => { this.position.lerp(want, rate); return this.position; };
+
+    if (this.raisable() && (this.liftTarget > 0 || this.lift > .001)) {
+      // Blend from the chair to a high orbit over the table.
+      const a = 2 * pi * this.seatIndex / this.seatCount;
+      const seatEye = new T.Vector3(Math.sin(a) * SEAT_DISTANCE, eyeHeight, -Math.cos(a) * SEAT_DISTANCE);
+      const turn = this.overheadYaw;
+      const dist = 13.4 + this.wide * 3;
+      const high = new T.Vector3(Math.sin(turn) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(turn) * Math.cos(this.pitch)).multiplyScalar(dist);
+      const s = this.lift * this.lift * (3 - 2 * this.lift);
+      // Spherical-ish blend: lift the camera up and pull it back along the look direction.
+      const top = high.clone().setY(high.y + .8);
+      const pos = seatEye.clone().lerp(top, s);
+      pos.y = seatEye.y + (top.y - seatEye.y) * s;
+      this.position.copy(pos);
+      const lookYaw = this.seatYaw + this.lookYaw;
+      const near = new T.Vector3(-Math.sin(lookYaw) * Math.cos(chairPitch + this.lookPitch), -Math.sin(chairPitch + this.lookPitch), -Math.cos(lookYaw) * Math.cos(chairPitch + this.lookPitch));
+      const nearTarget = seatEye.clone().addScaledVector(near, 4);
+      const farTarget = new T.Vector3(0, .9, 0);
+      this.target.copy(nearTarget).lerp(farTarget, s);
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.mode === "seat") {
+      const a = 2 * pi * this.seatIndex / this.seatCount;
+      const eye = new T.Vector3(Math.sin(a) * SEAT_DISTANCE, eyeHeight, -Math.cos(a) * SEAT_DISTANCE);
+      const yaw = this.seatYaw + this.lookYaw;
+      const pitch = chairPitch + this.lookPitch;
+      const dir = new T.Vector3(-Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+      this.position.copy(eye);
+      this.target.copy(eye).addScaledVector(dir, 4);
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.mode === "follow" && focus) {
+      const yaw = this.heading;
+      const pitch = PITCH_FOLLOW + this.orbitPitch;
+      const target = new T.Vector3(focus.x, focus.y + 1.46, focus.z);
+      const back = new T.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(5.6);
+      const want = target.clone().add(back);
+      // Lift above the back bar and the walls instead of pushing the lens into the actor.
+      const north = want.x > BAR.west - .3 && want.x < BAR.east + .3 ? BAR.back - 1.05 : ROOM.north + .55;
+      const x = clamp(want.x, ROOM.west + .55, ROOM.east - .55), z = clamp(want.z, north, ROOM.south - .55);
+      const excess = Math.hypot(x - want.x, z - want.z);
+      const overBar = z < BAR.front && x > BAR.west - .3 && x < BAR.east + .3;
+      if (overBar) target.y += clamp((BAR.front - z) * .25, 0, .56);
+      want.set(x, clamp(want.y + Math.min(overBar ? .71 : 3.4, excess * .66), overBar ? 3.05 : .88, ROOM.height - .25), z);
+      lerpTo(want, 1 - Math.exp(-dt * 8));
+      this.target.lerp(target, 1 - Math.exp(-dt * 12));
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.mode === "mix") {
+      const s = SPOTS.mix;
+      const eye = new T.Vector3(s.x + Math.sin(this.mixTurn) * .85, BAR.top + 1.39, BAR.front + 2.15);
+      const anchor = new T.Vector3(s.x, BAR.top + .56, BAR.back + .65);
+      this.position.lerp(eye, k);
+      this.target.lerp(anchor, k);
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (this.mode === "aim" && focus) {
+      // Over the assassin's shoulder, looking down the barrel.
+      const heading = this.actorYaw;
+      const fwd = new T.Vector3(Math.sin(heading), 0, Math.cos(heading));
+      const right = new T.Vector3(-Math.cos(heading), 0, Math.sin(heading));
+      const eye = new T.Vector3(focus.x, focus.y + 1.96, focus.z).addScaledVector(fwd, -.55).addScaledVector(right, .16);
+      const az = heading + this.aimAz;
+      const dir = new T.Vector3(Math.sin(az) * Math.cos(this.aimEl), Math.sin(this.aimEl), Math.cos(az) * Math.cos(this.aimEl));
+      this.position.lerp(eye, 1 - Math.exp(-dt * 10));
+      this.target.lerp(eye.clone().addScaledVector(dir, 6), 1 - Math.exp(-dt * 16));
+      this.yaw = heading;
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    } else if (focus) {
+      // A mode without a rig (e.g. aim requested before the actor exists): hold the overview.
+      this.target.lerp(new T.Vector3(0, .9, 0), k);
+      cam.position.copy(this.position);
+      cam.lookAt(this.target);
+    }
     cam.updateMatrixWorld();
   }
 
-  dispose(){
+  dispose() {
     this.abort.abort();
     this.fingers.clear();
-    this.stage=undefined;
+    this.stage = undefined;
+    this.button = null;
   }
 }

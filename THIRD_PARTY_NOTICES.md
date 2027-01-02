@@ -7,7 +7,8 @@
 | 本版内容 | 来源与范围 |
 | --- | --- |
 | `public/assets/tavern/heads16.webp` | 由本版的 Three.js 模型渲染。模型实现见 [src/client/three](src/client/three)，图集生成脚本见 [tavern-portraits.mjs](scripts/build/tavern-portraits.mjs)。 |
-| `public/assets/tavern/` 中的场景、桌面和座椅，`docs/screenshots/` 中的实机画面 | 本改版的美术资源与演示截图，未随根目录代码许可单独授权。 |
+| `ice-fumo.png` 和 `twin-miku.png` | CirnoNine9 在 [#1](https://github.com/Maxduan1101/avalon-tavern/pull/1) 和 [#2](https://github.com/Maxduan1101/avalon-tavern/pull/2) 中提交的独立头像。第三方角色权利范围见下文。 |
+| `public/assets/tavern/` 中的场景、桌面和座椅，`docs/screenshots/` 中的桌面浏览器和手机模拟截图 | 本改版的美术资源与演示截图，未随根目录代码许可单独授权。 |
 | 角色外观 | 部分游戏造型参考用户提供的插图、手绘和照片，包括与《龙珠》、东方 Project、初音未来有关的形象。代码许可仅涵盖可授权的实现，不授予第三方角色设计、名称或商标权。复用、改编或分发前请自行确认权限，必要时替换相关形象并重新生成图集。 |
 | 动作音效 | 由 [tavernSound.ts](src/client/tavernSound.ts) 在浏览器合成。 |
 

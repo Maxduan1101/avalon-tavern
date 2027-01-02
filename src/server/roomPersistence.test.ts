@@ -7,6 +7,8 @@ import { RoomManager, type JoinResult } from "./roomManager";
 import { RoomStore, RoomStorageError } from "./roomStore";
 import { snapshotRoom, roomSnapshotSchema } from "./roomSnapshot";
 import { RoomPersistence } from "./roomPersistence";
+import { DAWN_MS, LOOK_MS } from "../shared/night";
+import { profile } from "../shared/tableProfile";
 import { CommandCapacityError, RECEIPTS_PER_OWNER, type CommandReceipt } from "./commandReceipt";
 
 const stores: RoomStore[] = [];
@@ -138,6 +140,55 @@ describe("Private transactional room storage", () => {
     expect(saved.rooms).toEqual([original]);
     expect(saved.checkpointAt).toBe(Date.now());
     expect(saved.rooms[0].code).toBe(code);
+  });
+  it.each([
+    ["an early shot that jams the revolver", { house: ["quickDraw"], aim: "good" }, "assassinMiss"],
+    ["the finale shot that finds Merlin", { house: [], aim: "merlin" }, "assassinHit"],
+  ] as const)("keeps the shooter and target through a real save after %s", (_name, { house, aim }, kind) => {
+    const rng = (() => { let seed = 6; return () => { seed = seed * 16807 % 2147483647; return seed / 2147483647; }; })();
+    const rooms = new RoomManager([], undefined, { revealDurationMs: 5, resultDurationMs: 5, proposalResultDurationMs: 5 }, { privateTable: true }, rng);
+    managers.push(rooms);
+    const rules = { ...profile(5, "standard"), kind: "custom" as const, house: [...house] };
+    const seats = Array.from({ length: 5 }, (_, i) => rooms.createRoom(`Seat${i}`)), [host] = seats, code = host.roomCode;
+    rooms.configureTable(code, host.playerId, host.sessionToken, rules);
+    seats.slice(1).forEach(seat => rooms.setPlayerReady(code, seat.playerId, seat.sessionToken, true));
+    rooms.startRoom(code, host.playerId, host.sessionToken);
+    for (let guard = 0; guard < 40 && rooms.getRoom(code)!.phase === "reveal"; guard++) {
+      const night = rooms.getPublicState(code).night;
+      if (!night) break;
+      if (night.step === "peek" || night.step === "bow") { const step = night.step; seats.forEach(seat => rooms.nightAct(code, seat.playerId, seat.sessionToken, step)); }
+      else if (night.step === "dawn") vi.advanceTimersByTime(DAWN_MS + 1);
+      else {
+        seats.forEach(seat => { const mine = rooms.getPrivateState(code, seat.playerId).night; if (mine?.called && !mine.raised) rooms.nightAct(code, seat.playerId, seat.sessionToken, "rise"); });
+        if (rooms.getPublicState(code).night?.looking) vi.advanceTimersByTime(LOOK_MS + 1);
+      }
+    }
+    const room = rooms.getRoom(code)!, assassin = room.players.find(player => player.role === "assassin")!;
+    let target = room.players.find(player => player.role === (aim === "merlin" ? "merlin" : "servant"))!;
+    if (aim === "good") rooms.drawGun(code, assassin.id, assassin.sessionToken);
+    else {
+      // Straight to the finale: three successful quests, then the revolver decides.
+      for (let round = 0; round < 3; round++) {
+        const state = rooms.getPublicState(code), leader = seats.find(seat => seat.playerId === state.leaderId)!;
+        const team = room.players.slice(0, state.teamSize).map(player => player.id);
+        rooms.proposeTeam(code, leader.playerId, leader.sessionToken, team);
+        seats.forEach(seat => rooms.submitVote(code, seat.playerId, seat.sessionToken, true));
+        expect(rooms.getRoom(code)!.phase).toBe("mission");
+        team.forEach(id => rooms.submitMission(code, id, seats.find(seat => seat.playerId === id)!.sessionToken, false));
+        vi.advanceTimersByTime(60000);
+      }
+      expect(room.phase).toBe("assassin");
+      target = room.players.find(player => player.role === "merlin")!;
+    }
+    rooms.chooseAssassinTarget(code, assassin.id, assassin.sessionToken, target.id);
+    expect(room.phase).toBe("result");
+    expect(room.winnerDetails).toEqual({ kind, targetPlayerId: target.id, shooterId: assassin.id });
+    const store = open();
+    expect(() => store.save(snapshotRoom(room, null))).not.toThrow();
+    store.close();
+    const saved = open().load().rooms.find(snapshot => snapshot.code === code);
+    expect(saved?.winnerDetails).toEqual({ kind, targetPlayerId: target.id, shooterId: assassin.id });
+    expect(saved?.phase).toBe("result");
   });
   it("rejects malformed snapshots without replacing the last committed state", () => {
     const rooms = manager(); const host = rooms.createRoom("Host"); const store = open();

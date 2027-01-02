@@ -5,6 +5,7 @@ import { portraitMarkup, rolePortraitCell, seatPortraitMarkup } from "../portrai
 import { formatRoleKnowledge, formatRoleKnowledgeInfo, formatRoleName, formatRoleText } from "../roleLabels";
 import { escapeHtml, getTargetPlayerCount } from "../viewHelpers";
 import type { GameViewContext } from "./context";
+import { hasLooked, renderFlameList } from "./table";
 
 export function renderRoleConfiguration(context: GameViewContext, state: PublicRoomState): string {
   const { roleConfigurationExpanded } = context;
@@ -50,18 +51,35 @@ export function renderRolePanel(context: GameViewContext): string {
   }
 
   const sideClass = priv.side === "good" ? "good" : priv.side === "evil" ? "evil" : "";
+  // During the raven's night the card stays face-down until this player looks at it,
+  // and plain-text knowledge gives way to the candles the raven lights.
+  const night = publicState.night ?? null;
+  const mine = night ? priv.night ?? null : null;
+  const looked = hasLooked(context, context.identity?.playerId ?? priv.playerId);
+  const faceDown = !!night && (night.step === "peek" || night.step === "bow") && !looked;
+  const lit = mine?.lit ?? [];
+  // A "notes" table lets a player who has looked at their card read what the night showed them.
+  const notes = !!night && !!publicState.house?.includes("notes") && looked;
+  const knowledge = night && !notes
+    ? (lit.length ? `<section class="role-knowledge"><h3>烛火所示</h3>${renderFlameList(publicState, lit, mine?.flame ?? null)}</section>` : "")
+    : (priv.knowledge ? `<section class="role-knowledge"><h3>私密信息</h3><p>${escapeHtml(priv.knowledgeInfo ? formatRoleKnowledgeInfo(priv.knowledgeInfo, publicState.players) : formatRoleKnowledge(priv.knowledge))}</p></section>` : "");
 
   return `
     <div class="role-panel">
       <div class="section-heading"><h2>我的身份</h2><button class="icon-btn" data-action="toggle-private" title="${hidePrivateRole ? "显示身份" : "隐藏身份"}" aria-label="${hidePrivateRole ? "显示身份" : "隐藏身份"}">${icon(hidePrivateRole ? "hidden" : "eye")}</button></div>
-      ${hidePrivateRole ? `<div class="private-hidden">${icon("shield", 54)}<p>身份已隐藏</p></div>` : `
+      ${hidePrivateRole ? `<div class="private-hidden">${icon("shield", 54)}<p>身份已隐藏</p></div>` : faceDown ? `
+      <div class="role-card-display face-down" data-action="peek" role="button" tabindex="0" title="翻开身份牌" aria-label="翻开身份牌">
+        <div class="role-card-back">${icon("shield", 54)}</div>
+        <div class="role-name">身份牌</div>
+        <div class="role-description">${night?.step === "peek" ? "牌还扣着。翻开看一眼，再把头低下去。" : "牌还扣着，你还没看过。"}</div>
+      </div>` : `
       <div class="role-card-display ${sideClass} role-card-clickable" data-action="show-own-role" role="button" tabindex="0" title="查看角色卡" aria-label="查看角色卡">
         ${portraitMarkup(rolePortraitCell(priv.role, priv.servantVariant), "role-art")}
         <div class="role-name">${escapeHtml(formatRoleName(priv.roleName))}</div>
         <span class="role-badge ${sideClass}">${FACTION_NAMES[priv.side ?? "good"]}</span>
         <div class="role-description">${escapeHtml(formatRoleText(priv.roleText))}</div>
       </div>
-      ${priv.knowledge ? `<section class="role-knowledge"><h3>私密信息</h3><p>${escapeHtml(priv.knowledgeInfo ? formatRoleKnowledgeInfo(priv.knowledgeInfo, publicState.players) : formatRoleKnowledge(priv.knowledge))}</p></section>` : ""}`}
+      ${knowledge}`}
     </div>
   `;
 }

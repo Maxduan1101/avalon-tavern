@@ -5,6 +5,7 @@ import { portraitMarkup, rolePortraitCell, seatPortraitMarkup } from "../portrai
 import { formatRoleName, formatRoleText, formatSettlement } from "../roleLabels";
 import { escapeHtml, getCompletedQuestIndexes, getTargetPlayerCount, getTimerRemainingMs } from "../viewHelpers";
 import type { GameViewContext } from "./context";
+import { FLAME_LABEL, NIGHT_STEP_LABEL, hasLooked, litNames, nightActionOpen, renderFlameList, type NightAction } from "./table";
 
 export function renderDisclosedRoles(state: PublicRoomState): string {
   const timing = state.tableRules ? "等待刺客确认" : "2 分钟";
@@ -14,7 +15,73 @@ export function renderDisclosedRoles(state: PublicRoomState): string {
     }).join("")}</ul></section>`;
 }
 
+/** The raven's opening night: one small step at a time, never a modal over the table. */
+function renderNightPanel(context: GameViewContext, myId: string): string {
+  const { publicState: state, privateState } = context;
+  const night = state.night!;
+  const mine = privateState?.night ?? null;
+  const label = NIGHT_STEP_LABEL[night.step];
+  const button = (action: NightAction, text: string, style: string) =>
+    `<button class="btn ${style}" data-action="${action}" ${nightActionOpen(context, myId, action) ? "" : "disabled"}>${text}</button>`;
+  let note: string;
+  let controls = "";
+  if (night.paused) {
+    note = "有人掉线了，仪式先停一停，等他回来再继续。";
+  } else if (night.step === "peek") {
+    note = hasLooked(context, myId) ? "你已经看过牌了，等其他人看完。" : "牌还扣着。翻开看一眼，再把头低下去。";
+    if (context.flat && hasLooked(context, myId) && privateState?.roleName) {
+      note = `你的身份是${escapeHtml(formatRoleName(privateState.roleName))}。等其他人看完。`;
+    }
+    controls = button("peek", `${icon("eye")} 翻开身份牌`, "btn-primary");
+  } else if (night.step === "bow") {
+    // The server only knows who bowed here; whether the card was seen is remembered locally.
+    note = night.done.includes(myId) ? "你已经低下头了，等其他人低头。" : context.peeked ? "把头低下去，闭上眼睛。" : "把头低下去，闭上眼睛。你的牌还没翻开过。";
+    controls = button("bow", "低头", "btn-primary");
+  } else if (night.step === "dawn") {
+    note = night.restless > 0 ? `天亮了。昨晚有 ${night.restless} 个人没等点名就抬了头。` : "天亮了。";
+  } else if (mine?.raised) {
+    const names = litNames(state, mine.lit);
+    note = names ? `抬头看：${names} 面前亮着${mine.flame ? FLAME_LABEL[mine.flame] : ""}烛。` : "你抬着头，桌上没有为你点亮的烛火。";
+    controls = button("lower", "把头低回去", "btn-secondary");
+  } else if (mine?.called) {
+    if (night.looking) note = "被点到的人正在看。";
+    else if (context.raised) note = "你已经抬头了，等其他被点到的人。";
+    else {
+      note = night.step === "together" ? "所有人一起抬头，各看各的烛火。" : "渡鸦点到了你。抬头，看一眼就低回去。";
+      controls = button("rise", "抬头", "btn-primary");
+    }
+  } else {
+    note = "没点到你。把头低着，别偷看别人的烛火。";
+  }
+  return `
+    <section class="action-panel night-ritual" aria-label="入夜仪式">
+      <div class="action-title">${label}</div>
+      <div class="action-content">
+        <p class="night-note">${note}</p>
+        ${renderFlameList(state, mine?.lit ?? [], mine?.flame ?? null)}
+        ${controls}
+        ${state.timer ? `<p class="night-count"><span>剩余</span> <strong data-phase-countdown>${Math.ceil(getTimerRemainingMs(state.timer.deadline) / 1000)} 秒</strong></p>` : ""}
+      </div>
+    </section>
+  `;
+}
+
+/** The revolver waits in the assassin's drawer until they are sure. */
+function renderDrawGun(): string {
+  return `<div class="draw-gun">
+    <p class="draw-gun-warning">掏出来就收不回去。命中梅林，藏锋者获胜。打错人，左轮炸膛，自己出局。</p>
+    <button class="btn btn-danger" data-action="draw-gun">${icon("target")} 掏出左轮</button>
+  </div>`;
+}
+
 export function renderActionPanel(context: GameViewContext, myId: string): string {
+  const panel = renderPhasePanel(context, myId);
+  if (!context.privateState?.canDraw) return panel;
+  // The offer rides on top of whatever the current phase shows.
+  return panel.replace(">", `>${renderDrawGun()}`);
+}
+
+function renderPhasePanel(context: GameViewContext, myId: string): string {
   const { publicState, privateState, pendingTeam, pendingQuestIndex, pendingAssassinTarget, pendingActions, serverConnected } = context;
   const getTeamSizeForDisplay = (index: number) => publicState?.tableRules?.sizes[index] ?? getTeamSize(getTargetPlayerCount(publicState), index);
 
@@ -22,6 +89,7 @@ export function renderActionPanel(context: GameViewContext, myId: string): strin
   if (state.recovery) return `<section class="action-panel stage-wait" role="status"><span>对局恢复中</span><strong data-phase-countdown>${Math.ceil(getTimerRemainingMs(state.recovery.deadline) / 1000)} 秒</strong><p>${state.recovery.connected} / ${state.recovery.expected} 位玩家已恢复连接</p></section>`;
   const priv = privateState;
   const me = state.players.find((p) => p.id === myId)!;
+  if (state.phase === "reveal" && state.night) return renderNightPanel(context, myId);
   if (state.phase === "reveal" || state.phase === "proposalResult" || state.phase === "missionResult") {
     const locked = lockedEvilWin(state);
     const hasAssassin = !state.tableRules || state.tableRules.roles.includes("assassin");
@@ -252,6 +320,35 @@ export function renderActionPanel(context: GameViewContext, myId: string): strin
   if (state.phase === "assassin") {
     const locked = lockedEvilWin(state);
     const notice = locked ? `<p class="final-strike">${locked === "vetoLoss" ? "连续否决达到上限" : "三个任务失败"}，藏锋者已胜。这一刀不影响胜负。</p>` : "";
+    if (state.gun) {
+      // The revolver is out: it cannot go back in the drawer, and an early miss jams it.
+      const early = state.gun.early ? `<p class="final-strike">左轮已经掏出来了，收不回去。命中梅林，藏锋者获胜。打错人，枪会炸膛。</p>` : "";
+      if (state.gun.holder === myId) {
+        return `
+          <div class="action-panel">
+            <div class="action-title">${locked ? "胜后刺杀" : "左轮在手"}</div>
+            <div class="action-content">
+              ${notice}${early}
+              <p style="text-align: center; color: var(--mordred-red); font-size: 0.9rem;">
+                ${locked ? "选择一名玩家完成刺杀" : formatRoleText("选择你认为是梅林的玩家")}
+              </p>
+              <p class="assassin-target">${pendingAssassinTarget ? `已选 ${escapeHtml(state.players.find(p => p.id === pendingAssassinTarget)?.name ?? "")}` : "点名牌可选定目标"}</p>
+              <button class="btn btn-danger" data-action="assassinate" ${pendingAssassinTarget && priv?.canAssassinate ? "" : "disabled"}>${icon("target")} 开枪</button>
+            </div>
+          </div>
+        `;
+      }
+      const holder = escapeHtml(state.players.find(p => p.id === state.gun!.holder)?.name ?? "刺客");
+      return `
+        <div class="action-panel">
+          <div class="action-title">${locked ? "胜后刺杀" : "刺杀阶段"}</div>
+          <div class="action-content">
+            ${notice}${early}
+            <p style="text-align: center; opacity: 0.8;">${holder} 掏出了左轮，正在选择目标。</p>
+          </div>
+        </div>
+      `;
+    }
     if (priv?.canAssassinate) {
       return `
         <div class="action-panel">
@@ -280,6 +377,9 @@ export function renderActionPanel(context: GameViewContext, myId: string): strin
 
   if (state.phase === "result") {
     const winnerText = `${FACTION_NAMES[state.winner ?? "evil"]}胜利`;
+    // Only tables with house rules come back to the lobby by themselves once every guest is ready.
+    const guests = state.tableRules ? state.players.filter(player => !player.isHost && player.connected) : [];
+    const readyGuests = guests.filter(player => player.ready).length;
     return `
       <section class="action-panel game-settlement" aria-label="对局结算">
         <div class="action-content">
@@ -307,8 +407,13 @@ export function renderActionPanel(context: GameViewContext, myId: string): strin
             <button class="btn btn-primary" data-action="restart">
               返回房间
             </button>
+          ` : guests.length ? `
+            <button class="btn ${me.ready ? "btn-secondary" : "btn-primary"}" data-action="ready" aria-pressed="${me.ready}">
+              ${me.ready ? "已准备，等待其他人" : "准备下一局"}
+            </button>
           ` : ""}
           </div>
+          ${!me.isHost && guests.length ? `<p class="settlement-ready-note">已准备 ${readyGuests} / ${guests.length}。所有在线队员都准备好之后，圆桌会自动回到大厅。</p>` : ""}
         </div>
       </section>
     `;

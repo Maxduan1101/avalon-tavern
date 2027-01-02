@@ -5,6 +5,7 @@ const node = () => ({ connect: (other: unknown) => other, disconnect: vi.fn() })
 
 class TestContext {
   state = "suspended";
+  currentTime = 8;
   destination = node();
   onstatechange?: () => void;
   resume() { this.state = "running"; this.onstatechange?.(); }
@@ -49,7 +50,7 @@ describe("TavernSound", () => {
     expect(sound.enabled).toBe(false);
     expect(die.stop).toHaveBeenCalledOnce();
     expect(die.disconnect).toHaveBeenCalledOnce();
-    sound.play("finish");
+    sound.play("land");
     await sound.toggle();
     expect(ctx.createBufferSource).toHaveBeenCalledOnce();
   });
@@ -62,7 +63,7 @@ describe("TavernSound", () => {
     expect(ctx.createBufferSource.mock.results[0].value.stop).toHaveBeenCalledOnce();
     sound.play("land");
     tab.hidden = false;
-    sound.play("dash");
+    sound.play("land");
     ctx.suspend();
     expect(ctx.createBufferSource.mock.results[1].value.stop).toHaveBeenCalledOnce();
     sound.play("step");
@@ -100,13 +101,46 @@ describe("TavernSound", () => {
     for (let i = 0; i < 40; i++) sound.play("fart");
     expect(ctx.createBufferSource).toHaveBeenCalledTimes(14);
     ctx.createBufferSource.mock.results[5].value.onended();
-    sound.play("stamp");
+    sound.play("dice");
     expect(ctx.createBufferSource).toHaveBeenCalledTimes(15);
+  });
+
+  it("schedules the stream after the bottle tips and cancels it on mute", async () => {
+    sound.play("pick");
+    expect(ctx.createBuffer).not.toHaveBeenCalled();
+    await sound.toggle();
+    sound.play("pick");
+    sound.play("pour");
+    const [pick, pour] = ctx.createBufferSource.mock.results.map(result => result.value);
+    expect(pick.start).toHaveBeenCalledWith();
+    expect(pour.start).toHaveBeenCalledExactlyOnceWith(ctx.currentTime + .4712);
+    await sound.toggle();
+    expect(pour.stop).toHaveBeenCalledOnce();
+    await sound.toggle();
+    expect(ctx.createBufferSource).toHaveBeenCalledTimes(2);
+    sound.play("clink");
+    expect(ctx.createBufferSource.mock.results[2].value.start).toHaveBeenCalledWith();
+  });
+
+  it("reuses the same quiet bar clips regardless of the floor surface", async () => {
+    await sound.toggle();
+    for (const surface of ["wood", "felt", "crate", "wood"] as const) {
+      for (const action of ["pick", "pour", "clink"] as const) {
+        sound.play(action, { surface });
+        ctx.createBufferSource.mock.results.at(-1)!.value.onended();
+      }
+    }
+    expect(ctx.createBuffer).toHaveBeenCalledTimes(9);
+    for (const result of ctx.createBuffer.mock.results) {
+      const samples: Float32Array = result.value.getChannelData();
+      expect(samples.length).toBeLessThanOrEqual(24000 * .7);
+      expect(samples.every(sample => Math.abs(sample) < .12)).toBe(true);
+    }
   });
 
   it("builds finite, level-controlled clips with a quiet tail for every action", async () => {
     await sound.toggle();
-    for (const action of ["step", "jump", "land", "dash", "stamp", "finish", "fart", "dice"] as const) {
+    for (const action of ["step", "jump", "land", "fart", "dice", "pick", "pour", "clink"] as const) {
       sound.play(action);
       const samples: Float32Array = ctx.createBuffer.mock.results.at(-1)!.value.getChannelData();
       const peak = samples.reduce((value, sample) => Math.max(value, Math.abs(sample)), 0);

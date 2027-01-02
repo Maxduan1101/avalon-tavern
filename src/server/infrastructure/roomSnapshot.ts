@@ -1,5 +1,7 @@
 import { AVATARS } from "../../shared/tavern";
 import { profileSchema } from "../../shared/tableProfile";
+import { houseSchema } from "../../shared/houseRules";
+import { NIGHT_STEPS } from "../../shared/night";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import type { RoomInternal, RoomTimerInternal } from "../roomTypes";
@@ -18,8 +20,20 @@ const history = z.strictObject({
   voteDetails: z.array(z.strictObject({ playerId: id, approved: z.boolean() })).max(10).optional(),
   forced: z.boolean().optional(), fails: z.number().int().min(0).max(10).optional(), result: z.enum(["success", "fail"]).optional(),
 });
+const night = z.strictObject({
+  plan: z.array(z.enum(NIGHT_STEPS)).min(3).max(NIGHT_STEPS.length), index: z.number().int().min(0).max(NIGHT_STEPS.length - 1),
+  done: z.array(id).max(10), raised: z.array(id).max(10), restless: z.array(id).max(10),
+  gone: z.array(id).max(10).optional(),
+  kin: z.record(id, z.array(id).max(10)),
+  lowerIn: stamp.max(60000).nullable(), remaining: stamp.max(60000), frozen: z.boolean(),
+});
 export const roomSnapshotSchema = z.strictObject({
   tableRules: profileSchema.optional(), profiles: z.record(z.string().regex(/^(5|6|7|8|9|10)$/),profileSchema).optional(),
+  // Added after the first private-table saves; older snapshots simply lack them.
+  house: houseSchema.optional(),
+  gun: z.strictObject({ holder: id, early: z.boolean() }).nullable().optional(),
+  night: night.optional(),
+  kin: z.record(id, z.array(id).max(10)).optional(),
   version: z.literal(2), phaseId: z.string().regex(/^phase_[a-f0-9]{32}$/), revision: z.number().int().nonnegative().default(0), instanceId: z.string().regex(/^[a-f0-9]{32}$/).optional(), code: z.string().regex(/^[A-F0-9]{5,8}$/), hostId: z.union([id,z.literal("")]),
   phase: z.enum(["lobby", "reveal", "team", "vote", "proposalResult", "mission", "missionResult", "speech", "assassin", "result"]),
   targetPlayerCount: z.number().int().min(5).max(10),
@@ -34,7 +48,7 @@ export const roomSnapshotSchema = z.strictObject({
   score: z.strictObject({ success: z.number().int().min(0).max(3), fail: z.number().int().min(0).max(3) }),
   proposal: z.array(id).max(10), votes: z.array(z.tuple([id, z.boolean()])).max(10), missionVotes: z.array(z.tuple([id, z.boolean()])).max(10),
   history: z.array(history).max(60), winner: z.enum(["good", "evil"]).nullable(), winnerReason: z.string().max(256),
-  winnerDetails: z.strictObject({ kind: z.enum(["missionFailure", "assassinHit", "assassinMiss", "assassinTimeout", "assassinLeft","vetoLoss","missionSuccess"]), targetPlayerId: id.optional() }).optional(),
+  winnerDetails: z.strictObject({ kind: z.enum(["missionFailure", "assassinHit", "assassinMiss", "assassinTimeout", "assassinLeft","vetoLoss","missionSuccess"]), targetPlayerId: id.optional(), shooterId: id.optional() }).optional(),
   timer: timer.nullable(), speechOrder: z.array(id).max(10), speechIndex: z.number().int().min(0).max(10),
   speechNextLeaderIndex: z.number().int().min(0).max(9).nullable(), idleSince: stamp.nullable(), completedAt: stamp.nullable(),
   origin: z.string().max(128).nullable(),
@@ -64,11 +78,19 @@ export const roomSnapshotSchema = z.strictObject({
   if (room.phase !== "lobby" && (room.players.length !== room.targetPlayerCount || room.players.some(player => player.role === null))) {
     ctx.addIssue({ code: "custom", message: "Incomplete role allocation." });
   }
-  if (!["lobby", "result"].includes(room.phase) && !(room.tableRules && ["team","vote","mission","assassin"].includes(room.phase)) && !room.timer && !room.recovery?.timer) {
+  if (room.night && (room.phase !== "reveal" || !room.tableRules || !room.night.plan[room.night.index] ||
+      Object.keys(room.night.kin).some(key => !ids.has(key)) || Object.values(room.night.kin).some(list => list.some(value => !ids.has(value))) ||
+      [...room.night.done, ...room.night.raised, ...room.night.restless].some(value => !ids.has(value)) ||
+      new Set(room.night.gone ?? []).size !== (room.night.gone ?? []).length || (room.night.gone ?? []).some(value => !ids.has(value)))) {
+    ctx.addIssue({ code: "custom", message: "Invalid opening night." });
+  }
+  if (room.gun && (!room.tableRules || !ids.has(room.gun.holder))) ctx.addIssue({ code: "custom", message: "Invalid revolver." });
+  if (!["lobby", "result"].includes(room.phase) && !room.night && !(room.tableRules && ["team","vote","mission","assassin"].includes(room.phase)) && !room.timer && !room.recovery?.timer) {
     ctx.addIssue({ code: "custom", message: "Missing phase timer." });
   }
   const activeTimer = room.recovery?.timer ?? room.timer;
-  if ((activeTimer && activeTimer.kind !== room.phase) || room.players.some((player, index) => player.position !== index)) {
+  // While a night is frozen for a missing seat it has no timer; the night carries its own clock.
+  if ((activeTimer && activeTimer.kind !== room.phase && !room.night) || room.players.some((player, index) => player.position !== index)) {
     ctx.addIssue({ code: "custom", message: "Invalid room phase or positions." });
   }
 });
@@ -93,6 +115,10 @@ function savedTimer(value: RoomTimerInternal | null | undefined): SavedTimer | n
 export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSnapshot {
   return {
     ...(room.tableRules?{tableRules:structuredClone(room.tableRules),profiles:structuredClone(room.profiles??{})}:{}),
+    ...(room.house?{house:[...room.house]}:{}),
+    ...(room.gun!==undefined?{gun:room.gun?{...room.gun}:null}:{}),
+    ...(room.night?{night:savedNight(room)}:{}),
+    ...(room.kin?{kin:Object.fromEntries(Object.entries(room.kin).map(([key, list]) => [key, [...list]]))}:{}),
     ...(room.winnerDetails?{winnerDetails:{...room.winnerDetails}}:{}),
     version: 2, phaseId: room.phaseId, revision: room.revision, instanceId: room.instanceId ?? room.phaseId.slice("phase_".length), code: room.code, hostId: room.hostId, phase: room.phase, targetPlayerCount: room.targetPlayerCount,
     players: room.players.map(player => ({ ...player })), leaderIndex: room.leaderIndex, questIndex: room.questIndex,
@@ -105,8 +131,21 @@ export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSna
 }
 
 export function roomFromSnapshot(snapshot: RoomSnapshot, localUrls: string[]): RoomInternal {
-  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, ...state } = snapshot;
+  // `night` is stored in its saved form; RoomManager restores the live engine state.
+  const { version: _version, origin: _origin, recovery: _recovery, timer: _timer, night: _night, ...state } = snapshot;
   // Assign a stable appearance to seats from pre-avatar saves.
   const players = state.players.map(player => ({ ...player, avatar: player.avatar ?? AVATARS[player.position] }));
   return { ...structuredClone(state), players, instanceId: snapshot.instanceId ?? snapshot.phaseId.slice("phase_".length), localUrls, votes: new Map(snapshot.votes), missionVotes: new Map(snapshot.missionVotes), timer: null };
+}
+
+function savedNight(room: RoomInternal) {
+  const live = room.night!;
+  const now = Date.now();
+  const waiting = live.frozen ? live.frozen.wait : Math.max(0, live.dueAt - now);
+  const looking = live.frozen ? live.frozen.look : live.lookUntil === null ? null : Math.max(0, live.lookUntil - now);
+  return {
+    plan: [...live.plan], index: live.index, done: [...live.done], raised: [...live.raised], restless: [...live.restless], gone: [...live.gone],
+    kin: Object.fromEntries(Object.entries(live.kin).map(([key, list]) => [key, [...list]])),
+    lowerIn: looking, remaining: looking ?? waiting, frozen: live.frozen !== null,
+  };
 }

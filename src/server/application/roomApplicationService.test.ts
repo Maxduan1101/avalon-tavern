@@ -28,10 +28,12 @@ const mutations: MutationCase[] = [
   { event: "room:dissolve", method: "dissolveRoom", args: [...auth], result: [removed], run: (s, tx) => s.dissolveRoom(...auth, tx) },
   { event: "room:restart", method: "restartRoom", args: [...auth], run: (s, tx) => s.restartRoom(...auth, tx) },
   { event: "room:leave", method: "leaveRoom", args: [...auth], result: code, simulate: true, run: (s, tx) => s.leaveRoom(...auth, tx) },
+  { event: "night:act", method: "nightAct", args: [...auth, "peek"], run: (s, tx) => s.nightAct(...auth, "peek", tx) },
   { event: "team:propose", method: "proposeTeam", args: [...auth, ["p_1", "p_2"], 3], simulate: true, run: (s, tx) => s.proposeTeam(...auth, ["p_1", "p_2"], 3, tx) },
   { event: "team:withdraw", method: "withdrawTeam", args: [...auth], simulate: true, run: (s, tx) => s.withdrawTeam(...auth, tx) },
   { event: "vote:submit", method: "submitVote", args: [...auth, false], simulate: true, run: (s, tx) => s.submitVote(...auth, false, tx) },
   { event: "mission:submit", method: "submitMission", args: [...auth, true], simulate: true, run: (s, tx) => s.submitMission(...auth, true, tx) },
+  { event: "gun:draw", method: "drawGun", args: [...auth], run: (s, tx) => s.drawGun(...auth, tx) },
   { event: "assassin:choose", method: "chooseAssassinTarget", args: [...auth, "p_2"], run: (s, tx) => s.chooseAssassinTarget(...auth, "p_2", tx) },
   { event: "speech:end", method: "endSpeech", args: [...auth], simulate: true, run: (s, tx) => s.endSpeech(...auth, tx) },
 ];

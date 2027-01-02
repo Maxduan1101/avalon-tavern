@@ -31,7 +31,7 @@ describe("twin costume", () => {
     const tails = (a: Actor) => a.root.getObjectByName("twin")!.children.filter(c => c.userData.ponytail);
     expect(tails(standing)).toHaveLength(2);
     const x = tails(standing)[0].rotation.x;
-    seated.animate(1150, .1, 0, false, 1, 1, .9, 0, .9);
+    seated.animate(1150, .1, 0, false, 1, 1, .9, 0);
     expect(eyes(seated)).toEqual([false, true]);
     expect(mouths(seated)).toEqual(["laugh"]);
     expect(mouths(standing)).toEqual(["smile"]);
@@ -42,6 +42,25 @@ describe("twin costume", () => {
     expect(mouths(seated)).toEqual(["smile"]);
     standing.dispose();
     seated.dispose();
+  });
+
+  it("brings the glass to the face and restores the model's own shoulder after a sip", () => {
+    const actor = new Actor(model);
+    const arm = actor.root.getObjectByProperty("geometry", (model.leftSleeve!.children[0] as T.Mesh).geometry)!.parent!;
+    const rest = arm.position.clone();
+    actor.carrying = true;
+    actor.animate(0, .016, 0, false, 0, 0, 0, 0);
+    expect(arm.position.equals(rest)).toBe(true);
+    const glass = actor.grip(new T.Vector3());
+    actor.sip = 1;
+    actor.animate(430, .016, 0, false, 0, 0, 0, 0);
+    const raised = actor.grip(new T.Vector3());
+    expect(raised.y).toBeGreaterThan(glass.y);
+    expect(Math.abs(raised.x)).toBeLessThan(Math.abs(glass.x));
+    actor.sip = 0;
+    actor.animate(860, .016, 0, true, 0, 0, 0, 0);
+    expect(arm.position.equals(rest)).toBe(true);
+    actor.dispose();
   });
 
   it("keeps the painted hair gradient and finite mesh attributes after batching", () => {

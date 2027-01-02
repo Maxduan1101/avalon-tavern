@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
+import { tsImport } from "tsx/esm/api";
 
+const { SPAN, DISCS, GIRTH } = await tsImport("../../src/shared/floorPlan.ts", import.meta.url);
 const host = "127.0.0.1";
 const secret = () => randomBytes(24).toString("base64url");
 const code = secret();
@@ -72,6 +74,20 @@ const activate = (peer, target) => peer.mobile ? target.tap() : target.click();
 const act = (peer, name) => activate(peer, action(peer, name));
 const spritePosition = choice => choice.locator(".inn-art").evaluate(el => globalThis.getComputedStyle(el).backgroundPosition);
 const world = peer => peer.page.locator(".inn-room[data-world] .inn-world canvas");
+const stageOf = peer => peer.page.locator(".inn-stage");
+const camera = (peer, name) => activate(peer, peer.page.locator(`[data-camera="${name}"]`));
+
+// From the chair the camera is first-person, so most seats are out of frame.
+// The raised camera frames the whole table and keeps every seat selectable.
+async function overview(peer) {
+  if (await stageOf(peer).getAttribute("data-mode") !== "overview") await camera(peer, "minus");
+  await expect(stageOf(peer)).toHaveAttribute("data-mode", "overview");
+}
+
+async function backToChair(peer) {
+  await camera(peer, "reset");
+  await expect(stageOf(peer)).toHaveAttribute("data-mode", "seat");
+}
 
 async function enter(browser, origin, index, avatar) {
   const mobile = index % 2 === 1;
@@ -82,12 +98,17 @@ async function enter(browser, origin, index, avatar) {
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   const name = `酒客${index + 1}`;
-  const peer = { mobile, page, name };
+  const peer = { mobile, page, name, avatar };
   page.on("pageerror", error => errors.push(`${name}: ${error.message}`));
   page.on("response", res => {
     const path = new URL(res.url()).pathname;
     if (res.status() >= 400 && path !== "/favicon.ico") errors.push(`${name}: HTTP ${res.status()} ${path}`);
   });
+  // The last position this browser sent. Every other screen has to end up there.
+  page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
+    const packet = /^42\d*\["m",(\[[^\]]*\])/.exec(String(payload));
+    if (packet) peer.sent = JSON.parse(packet[1]);
+  }));
   await page.route("**/*.woff2", paceFonts);
   await page.goto(origin);
   const choice = page.locator(`#access-form [data-avatar="${avatar}"]`);
@@ -98,8 +119,31 @@ async function enter(browser, origin, index, avatar) {
   await page.locator("#access-code").fill(code);
   await activate(peer, page.locator("#access-form button[type=submit]"));
   const mine = page.locator(".inn-seat[data-player-id]").filter({ hasText: name });
-  await expect(mine).toBeVisible({ timeout: 15_000 });
-  return { ...peer, position, id: await mine.getAttribute("data-player-id") };
+  // Your own seat is behind the first-person camera, so it is attached but not shown.
+  await expect(mine).toBeAttached({ timeout: 15_000 });
+  return Object.assign(peer, { position, id: await mine.getAttribute("data-player-id") });
+}
+
+// Both fingers must change the distance before the camera decides how far to pull back.
+async function pinchOverview(peer) {
+  const stage = stageOf(peer);
+  const box = await stage.boundingBox();
+  const session = await peer.page.context().newCDPSession(peer.page);
+  const touch = (type, spread) => session.send("Input.dispatchTouchEvent", {
+    type, touchPoints: spread ? [1, -1].map((sign, id) => ({
+      id: id + 1, x: box.x + box.width * (.5 + sign * spread), y: box.y + box.height * .31,
+    })) : [],
+  });
+  try {
+    await touch("touchStart", .28);
+    await touch("touchMove", .18);
+    await touch("touchMove", .10);
+    await touch("touchEnd", 0);
+    await expect(stage).toHaveAttribute("data-mode", "overview");
+    await expect(seat(peer, peer)).toBeVisible();
+    await expect(peer.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
+    await backToChair(peer);
+  } finally { await session.detach(); }
 }
 
 async function checkSeats(peers) {
@@ -107,32 +151,43 @@ async function checkSeats(peers) {
   assert.equal(new Set(peers.map(peer => peer.position)).size, 5);
   for (const viewer of peers) {
     await expect(world(viewer)).toBeVisible({ timeout: 15_000 });
+    await expect(viewer.page.locator(".inn-room[data-flat]")).toHaveCount(0);
+    await expect(stageOf(viewer)).toHaveAttribute("data-mode", "seat");
+    await expect(seat(viewer, viewer)).toBeHidden();
+    await expect(viewer.page.locator(".inn-seat[data-player-id]:visible").first()).toBeVisible();
+    if (viewer.mobile) await pinchOverview(viewer);
+    await overview(viewer);
     await expect(viewer.page.locator(".inn-seat[data-player-id]")).toHaveCount(5);
-    await expect(viewer.page.locator("[data-gesture=hand],[data-gesture=cheers],[data-gesture=laugh]")).toHaveCount(0);
+    await expect(viewer.page.locator(".inn-tricks button")).toHaveText(["跳跃", "回座", "全桌"]);
     for (const player of peers) {
       const card = seat(viewer, player);
       await expect(card).toContainText(player.name);
       const art = card.locator(".inn-body > .inn-actor[data-actor] > .inn-art");
       await expect(art).toBeVisible();
       await expect(art).toHaveCSS("background-position", player.position);
+      if (player.avatar === "twin") await expect(art).toHaveClass(/\bmiku-art\b/);
     }
   }
   const guest = peers[1];
   await act(guest, "ready");
   await expect(action(guest, "ready")).toHaveText("取消准备");
   await act(guest, "wardrobe");
-  const owl = guest.page.locator(".inn-wardrobe [data-avatar=ice]");
-  const newPosition = await spritePosition(owl);
+  const fumo = guest.page.locator(".inn-wardrobe [data-avatar=ice]");
+  const newPosition = await spritePosition(fumo);
   assert.notEqual(newPosition, guest.position);
-  await activate(guest, owl);
-  await expect(owl).toBeHidden();
+  await activate(guest, fumo);
+  await expect(fumo).toBeHidden();
   await expect(seat(peers[0], guest).locator(".inn-art")).toHaveCSS("background-position", newPosition);
   await guest.page.reload();
   await expect(action(guest, "ready")).toHaveText("取消准备");
   await expect(world(guest)).toBeVisible({ timeout: 15_000 });
+  await overview(guest);
   for (const viewer of peers) {
-    await expect(seat(viewer, guest).locator(".player-card.ready .inn-art")).toHaveCSS("background-position", newPosition);
+    const changed = seat(viewer, guest).locator(".player-card.ready .inn-art");
+    await expect(changed).toHaveClass(/\bfumo-art\b/);
+    await expect(changed).toHaveCSS("background-position", newPosition);
   }
+  for (const peer of peers) await backToChair(peer);
 }
 
 async function tapStick(peer, dx, dy) {
@@ -146,90 +201,51 @@ async function tapStick(peer, dx, dy) {
 const coordinates = pawn => pawn.evaluate(el =>
   ["x","y"].map(axis => parseFloat(el.style.getPropertyValue("--walk-"+axis))));
 
+// The 3D view draws the walker itself, so compare each remote screen with the
+// last position that left the walker's browser.
 async function checkConvergence(peer, walker) {
   await expect.poll(async () => {
-    const [local, remote] = await Promise.all([coordinates(peer.page.locator(".inn-pawn.own")), coordinates(walker)]);
-    return Math.hypot(local[0]-remote[0], local[1]-remote[1]);
-  }).toBeLessThan(.001);
+    const [x, y] = await coordinates(walker);
+    return Math.hypot(x - peer.sent[0]/1000, y - peer.sent[1]/1000);
+  }).toBeLessThan(.0015);
 }
 
-// The dash lasts only 215 ms. Observe transitions in each browser so a busy
-// renderer cannot hide the overlap with a jump between Playwright polls.
-async function watchDash(pawn) {
-  return pawn.evaluateHandle(el => {
-    const button = el.ownerDocument.querySelector("[data-move=dash]");
-    const state = { dashes: 0, overlap: false, start: 0, end: 0 };
-    const observer = new globalThis.MutationObserver(records => {
-      for (const { attributeName } of records) {
-        if (attributeName === "data-dash" && el.hasAttribute("data-dash")) state.dashes++;
-        if (attributeName === "aria-disabled") {
-          if (button.getAttribute("aria-disabled") === "true") state.start = performance.now();
-          else state.end = performance.now();
-        }
-      }
-      if (el.hasAttribute("data-dash") && el.querySelector(".inn-leap[data-hop]")) state.overlap = true;
-    });
-    observer.observe(el, { attributes: true, subtree: true, attributeFilter: ["data-dash","data-hop"] });
-    observer.observe(button, { attributes: true, attributeFilter: ["aria-disabled"] });
-    return () => { observer.disconnect(); return state; };
-  });
+async function press(session, peer, selector, hold) {
+  const box = await peer.page.locator(selector).boundingBox();
+  const point = { id: 2, x: box.x + box.width/2, y: box.y + box.height/2 };
+  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [...hold, point] });
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [point] });
 }
 
-async function checkDash(peer, viewer) {
+// Push sideways, away from the table, until `during` is done.
+async function strafe(peer, during) {
   const { page, mobile } = peer;
-  await page.bringToFront();
-  const dash = page.locator("[data-move=dash]");
-  const jump = page.locator("[data-move=jump]");
-  const own = page.locator(".inn-pawn.own");
-  const walker = viewer.page.locator(`.inn-pawn[data-walker="${peer.id}"]`);
-  // Start tangentially to the table, clear of all three raised platforms.
-  if (mobile) await tapStick(peer, 1, 0);
-  else await page.keyboard.press("ArrowRight");
-  await expect(own).toBeVisible();
-  await expect(walker).toBeVisible();
-  await checkConvergence(peer, walker);
-  const before = await coordinates(own);
-  await dash.scrollIntoViewIfNeeded();
-  await expect(dash).toBeEnabled();
-  const dashBox = await dash.boundingBox(), jumpBox = await jump.boundingBox();
-  const tap = box => page.touchscreen.tap(box.x + box.width/2, box.y + box.height/2);
-  const [local, remote] = await Promise.all([watchDash(own), watchDash(walker)]);
-  if (mobile) {
-    await dash.tap();
-    await tap(jumpBox);
-  } else {
-    await page.keyboard.press("Shift");
-    await page.keyboard.press("Space");
+  if (!mobile) {
+    await page.keyboard.down("ArrowLeft");
+    try { await during(() => page.keyboard.press("Space")); }
+    finally { await page.keyboard.up("ArrowLeft"); }
+    return;
   }
-  await expect(dash).toHaveAttribute("aria-disabled", "true");
-  await expect(walker.locator(".inn-leap.inn-hop")).toBeVisible();
-  await expect(own).not.toHaveAttribute("data-dash", /.*/);
-  // A raw touch tests the lockout without Playwright waiting for re-enablement.
-  if (mobile) await tap(dashBox);
-  else await page.keyboard.press("Shift");
-  await expect(dash).toHaveAttribute("aria-disabled", "true");
-  await expect(dash).toBeEnabled({ timeout: 2500 });
-  const [a, b] = await Promise.all([local, remote].map(handle => handle.evaluate(stop => stop())));
-  await Promise.all([local.dispose(), remote.dispose()]);
-  assert.equal(a.dashes, 1, "A second input during cooldown must be ignored");
-  assert.equal(b.dashes, 1, "Other players should see one dash");
-  assert.ok(a.overlap && b.overlap, "Jump must start during the dash on both screens");
-  assert.ok(a.start > 0 && a.end - a.start >= 1180, "Dash should recharge after 1.2 seconds");
-  await checkConvergence(peer, walker);
-  const after = await coordinates(walker);
-  const distance = Math.hypot(after[0]-before[0], after[1]-before[1]);
-  assert.ok(Math.abs(distance-.216) < .003, "Expected a single full dash");
+  const session = await page.context().newCDPSession(page);
+  const box = await page.locator("[data-stick]").boundingBox();
+  const center = { id: 1, x: box.x + box.width/2, y: box.y + box.height/2 };
+  const thumb = { ...center, x: center.x - box.width*.37 };
+  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [center] });
+  await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [thumb] });
+  try { await during(() => press(session, peer, "[data-move=jump]", [thumb])); }
+  finally {
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await session.detach();
+  }
+}
 
-  // A fresh dash must work after the cooldown, and sitting cancels it.
-  if (mobile) await dash.tap();
-  else await page.keyboard.press("Shift");
-  await expect(dash).toHaveAttribute("aria-disabled", "true");
-  if (mobile) await page.locator("[data-move=sit]").tap();
-  else await page.keyboard.press("r");
-  await expect(own).toHaveCount(0);
-  await expect(walker).toHaveCount(0);
+async function sit(peer, viewer) {
+  if (peer.mobile) await peer.page.locator("[data-move=sit]").tap();
+  else await peer.page.keyboard.press("r");
+  await expect(peer.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
+  await expect(viewer.page.locator(`.inn-pawn[data-walker="${peer.id}"]`)).toHaveCount(0);
   await expect(seat(viewer, peer).locator(".inn-body.inn-away")).toHaveCount(0);
-  await expect(seat(viewer, peer)).toBeVisible();
+  await expect(stageOf(peer), "Sitting down must bring the camera back to the chair").toHaveAttribute("data-mode", /^(seat|overview)$/);
 }
 
 // Exercise the actual multi-touch browser path, including lifting the jump
@@ -250,115 +266,160 @@ async function checkStick(peer, viewer) {
   await touch("touchStart",pivot);
   await expect(page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
   await touch("touchMove",point);
-  await expect(walker).toBeVisible();
+  await expect(walker).toBeAttached();
   const vector = await stick.evaluate(el => ["x","y"].map(axis => parseFloat(el.style.getPropertyValue("--stick-"+axis))));
   assert.ok(Math.abs(vector[0]/vector[1]+19/31)<.05);
   await touch("touchStart",point,second);
-  await expect(walker.locator(".inn-leap.inn-hop")).toBeVisible();
+  await expect(walker.locator(".inn-leap.inn-hop")).toBeAttached();
   await touch("touchEnd",second);
   await touch("touchMove",{...point,x:pivot.x-65});
   await expect.poll(() => stick.evaluate(el => parseFloat(el.style.getPropertyValue("--stick-x")))).toBeLessThan(-15);
   await touch("touchEnd");
   await expect(stick).not.toHaveAttribute("data-active","");
   await checkConvergence(peer, walker);
-  await page.locator("[data-move=sit]").tap();
-  await expect(walker).toHaveCount(0);
+  await sit(peer, viewer);
   await session.detach();
 }
 
 async function checkMotion(peer, viewer) {
+  await overview(viewer);
   await peer.page.bringToFront();
-  const move = direction => activate(peer, peer.page.locator(`[data-move="${direction}"]`));
+  await backToChair(peer); // Standing up from first person hands over to the follow camera.
   const walker = viewer.page.locator(`.inn-roam .inn-pawn[data-walker="${peer.id}"]`);
-  const roaming = peer.page.locator(".inn-stage[data-roaming]");
-  if (peer.mobile) await tapStick(peer, .26, -.95);
-  else await peer.page.keyboard.press("ArrowUp");
-  await expect(roaming).toBeVisible();
-  await expect(walker).toBeVisible();
-  await expect(walker).toContainText(peer.name);
-  const x = await walker.evaluate(el => Number(el.style.getPropertyValue("--walk-x")));
-  const direction = x < 0.5 ? "right" : "left";
-  if (peer.mobile) await tapStick(peer, direction==="left"?-1:1, .18);
-  else await peer.page.keyboard.press(direction === "right" ? "ArrowRight" : "ArrowLeft");
-  await expect.poll(() => walker.evaluate(el => Number(el.style.getPropertyValue("--walk-x")))).not.toBe(x);
-  if (peer.mobile) await move("jump");
-  else await peer.page.keyboard.press("Space");
-  await expect(walker.locator(".inn-leap.inn-hop")).toBeVisible();
-  if (peer.mobile) await move("sit");
-  else await peer.page.keyboard.press("r");
-  await expect(roaming).toHaveCount(0);
-  await expect(walker).toHaveCount(0);
-  await expect(seat(viewer, peer).locator(".inn-body.inn-away")).toHaveCount(0);
-  const gesture = peer.mobile ? "fart" : "dice";
-  await activate(peer, peer.page.locator(`[data-gesture="${gesture}"]`));
-  const effect = seat(viewer, peer).locator(`[data-fx="${gesture}"] .inn-fx b`);
-  await expect(effect).toBeVisible();
-  if (gesture === "dice") await expect(effect).toHaveText(/^[1-6]$/);
-}
-
-async function checkCourse(host) {
-  // The host faces the default camera from the first seat. Project the three
-  // pad tops onto this viewport, so this exercises real ray hits on the mesh.
-  const page=host.page;
-  await page.bringToFront();
-  await page.keyboard.press("ArrowDown");
-  const hud=page.locator(".inn-course");
-  await expect(hud).toBeVisible();
-  const {x:left,y:top,width:w,height:h}=await page.locator(".inn-stage").boundingBox();
-  const pitch=w/h<1.1?.82:.615;
-  const span=Math.max(w/h<1.1?8.45:7.94,10.32*h/w);
-  const targets=[[0,.43,-1.4],[-1.47,.66,.37],[.84,.90,1.12]];
-  for (const [i,[x,y,z]] of targets.entries()) {
-    const ratio=h/span*17/(17-y*Math.sin(pitch)-z*Math.cos(pitch));
-    await page.mouse.click(left+w/2+x*ratio,top+h/2-(y*Math.cos(pitch)-z*Math.sin(pitch))*ratio);
-    await expect(hud).toHaveAttribute("data-next",String(i+1));
-  }
-  await expect(hud).toContainText("挑战完成");
-  await page.keyboard.press("r");
-  await expect(hud).toBeHidden();
-  await expect(hud).toHaveAttribute("data-next","0");
+  const home = peer.sent ? [...peer.sent] : null;
+  await strafe(peer, async jump => {
+    await expect(peer.page.locator(".inn-stage[data-roaming]")).toBeVisible();
+    await expect(stageOf(peer)).toHaveAttribute("data-mode", "follow");
+    await expect(walker).toBeAttached();
+    await expect(walker).toContainText(peer.name);
+    const start = await coordinates(walker);
+    await expect.poll(async () => {
+      const [x, y] = await coordinates(walker);
+      return Math.hypot(x - start[0], y - start[1]);
+    }).toBeGreaterThan(.05);
+    await jump();
+    await expect(walker.locator(".inn-leap.inn-hop")).toBeAttached();
+  });
+  assert.notDeepEqual(peer.sent, home);
+  await checkConvergence(peer, walker);
+  await sit(peer, viewer);
 }
 
 async function checkWorld(peers) {
-  const mobile = peers[3], roller = peers[2]; // Different players from dice/fart to avoid the cooldown.
+  const mobile = peers[3];
   await mobile.page.bringToFront();
-  const stage = mobile.page.locator(".inn-stage");
-  const { width, height } = await stage.boundingBox();
-  await stage.tap({ position: { x: width * .6, y: height * .5 } });
-  const walker = peers[0].page.locator(`.inn-pawn[data-walker="${mobile.id}"]`);
-  await expect(walker).toBeVisible();
   const follow = mobile.page.locator("[data-camera=follow]");
   await follow.tap();
+  await expect(stageOf(mobile)).toHaveAttribute("data-mode", "overview");
   await expect(follow).toHaveAttribute("aria-pressed", "true");
+  const { width, height } = await stageOf(mobile).boundingBox();
+  await stageOf(mobile).tap({ position: { x: width * .6, y: height * .5 } });
+  const walker = peers[0].page.locator(`.inn-pawn[data-walker="${mobile.id}"]`);
+  await expect(walker).toBeAttached();
+  // A tap on the table walks around it and stops at the chair envelope.
+  const rim = (DISCS[0].r + GIRTH) / SPAN;
+  await expect.poll(async () => {
+    const [x, y] = await coordinates(walker);
+    return Math.abs(Math.hypot(x - .5, y - .5) - rim);
+  }).toBeLessThan(.012);
+  await checkConvergence(mobile, walker);
+  await sit(mobile, peers[0]);
   await mobile.page.locator("[data-camera=reset]").tap();
+  await expect(stageOf(mobile)).toHaveAttribute("data-mode", "seat");
   await expect(follow).toHaveAttribute("aria-pressed", "false");
-  await mobile.page.locator("[data-move=sit]").tap();
-  await expect(walker).toHaveCount(0);
+}
 
-  await roller.page.locator("[data-gesture=dice]").click();
-  const results = await Promise.all(peers.map(viewer =>
-    seat(viewer, roller).locator("[data-fx=dice] .inn-fx b").textContent()));
-  assert.match(results[0], /^[1-6]$/);
-  assert.deepEqual(results, Array(5).fill(results[0]));
+// Mix on an actual phone-sized canvas. The first rack position and the glass are
+// screen-space targets inside the stage, even when the canvas extends behind the HUD.
+async function checkCounter(peer, viewer) {
+  const { page } = peer;
+  await page.bringToFront();
+  const stage = stageOf(peer), prompt = stage.locator(".inn-use");
+  await activate(peer, stage.locator("[data-bar]"));
+  await expect(stage).toHaveAttribute("data-mode", "mix", { timeout: 25000 });
+  await expect(prompt).toContainText("0/3");
+  const rect = await stage.boundingBox();
+  const tap = (x,y) => page.touchscreen.tap(rect.x + rect.width*x, rect.y + rect.height*y);
+  await delay(1000);
+  for (let n=1;n<=3;n++) {
+    // Take the blue bottle from the cabinet, then use the front rack twice.
+    if (n === 1) await tap(.513, .3);
+    else await tap(.11, .49);
+    await expect(prompt).toContainText(n === 1 ? "湖水蓝酿" : "琥珀麦酒");
+    await tap(.5,.63);
+    await expect(prompt).toContainText(n===3 ? "端起酒杯" : n + "/3");
+    await expect(prompt).not.toContainText("倒酒中");
+  }
+  await activate(peer,prompt);
+  await expect(stage).toHaveAttribute("data-mode", "follow");
+  await expect(prompt).toContainText("4 口");
+  await activate(peer,prompt);
+  await expect(prompt).toContainText("3 口");
+  await sit(peer,viewer);
+  await expect(prompt).toContainText("3 口");
+}
+
+// The opening night waits for every player. Press whatever the raven asks for
+// on each screen until the leader may pick a team.
+async function checkNight(peers) {
+  const pressed = { peek: new Set(), bow: new Set(), rise: new Set(), lower: new Set() };
+  const phase = peer => peer.page.locator(".inn-room").getAttribute("data-phase");
+  for (const peer of peers) await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "reveal");
+  const reader = peers[0];
+  await expect(reader.page.locator(".night-ritual [data-action=peek]")).toBeEnabled();
+  await reader.page.keyboard.down("Space");
+  try {
+    await expect(reader.page.locator(".night-ritual [data-action=peek]")).toBeDisabled();
+    await expect(reader.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
+    pressed.peek.add(reader.id);
+  } finally { await reader.page.keyboard.up("Space"); }
+  const deadline = Date.now() + 90_000;
+  await Promise.all(peers.map(async peer => {
+    while (await phase(peer) === "reveal") {
+      assert.ok(Date.now() < deadline, "The opening night did not finish");
+      for (const name of Object.keys(pressed)) {
+        const button = peer.page.locator(`.night-ritual [data-action="${name}"]:enabled`);
+        if (!await button.count()) continue;
+        try {
+          if (peer.mobile) await button.tap({ timeout: 1500 });
+          else await button.click({ timeout: 1500 });
+          pressed[name].add(peer.id);
+        } catch (error) {
+          // The step may close while the pointer is on its way.
+          if (await button.count()) throw error;
+        }
+      }
+      await delay(100);
+    }
+    await expect(peer.page.locator(".inn-room")).toHaveAttribute("data-phase", "team");
+  }));
+  assert.equal(pressed.peek.size, 5, "Every player looks at their card");
+  assert.equal(pressed.bow.size, 5, "Every player lowers their head");
+  // A fresh table uses the standard five-player cast: the evil pair, Merlin and Percival rise;
+  // the single villager has nothing to be shown (the two-villager "kin" step only fits six or more).
+  assert.equal(pressed.rise.size, 4, "The raven calls everyone with something to see");
+  assert.ok(pressed.lower.size > 0, "A raised head can be lowered again");
 }
 
 async function checkWithdrawal(peers) {
   for (const peer of peers.slice(2)) await act(peer, "ready");
   await act(peers[0], "start");
-  // Any seat can be the leader. The identity reveal lasts ten seconds.
+  await checkNight(peers);
+  // Any seat can be the leader.
   const leader = await Promise.any(peers.map(async peer => {
-    await action(peer, "propose").waitFor({ state: "visible", timeout: 22_000 });
+    await action(peer, "propose").waitFor({ state: "visible", timeout: 12_000 });
     return peer;
   }));
   const voter = peers.find(peer => peer !== leader);
+  await overview(leader);
   const cards = leader.page.locator(".player-card[role=button]");
   await tapStick(voter, .2, -.87);
   const pawn = leader.page.locator(`.inn-pawn[data-walker="${voter.id}"]`);
-  await expect(pawn).toBeVisible();
+  await expect(pawn).toBeAttached();
   const chair = seat(leader, voter).locator(".player-card[role=button]");
   await activate(leader, chair);
   await expect(chair).toHaveAttribute("aria-pressed", "true");
-  await expect(pawn).toBeVisible();
+  await expect(pawn).toBeAttached();
   await activate(voter, voter.page.locator("[data-move=sit]"));
   await expect(pawn).toHaveCount(0);
   async function propose(first) {
@@ -422,19 +483,29 @@ try {
   console.log("5 browser sessions with 3D canvases, desktop and touch seating, avatar change and ready status after reload PASS");
   await checkMotion(peers[0], peers[1]);
   await checkMotion(peers[1], peers[0]);
-  console.log("Remote movement, jumping, sitting and gestures PASS");
+  console.log("Remote movement, jumping and sitting PASS");
   await checkStick(peers[1],peers[0]);
   console.log("Analog drag, two-finger jump, release and remote convergence PASS");
-  await checkDash(peers[0], peers[1]);
-  await checkDash(peers[1], peers[0]);
-  console.log("Shift and touch dash, mid-dash jump, cooldown, remote landing and reseating PASS");
-  await checkCourse(peers[0]);
-  console.log("Three landings in order, finish and reset PASS");
   await checkWorld(peers);
-  console.log("Tap to walk, follow camera, reset and matching dice rolls across all 5 seats PASS");
+  console.log("Tap to walk, follow camera and reset PASS");
+  await checkCounter(peers[1], peers[0]);
+  console.log("Touch bottle selection, three pours, carrying and sipping PASS");
   await checkWithdrawal(peers);
+  // Loss of the WebGL context must leave the same table and mission controls usable.
+  const participant = await Promise.any(peers.map(async peer => {
+    await action(peer, "mission-success").waitFor({ state: "visible" });
+    return peer;
+  }));
+  await world(participant).evaluate(canvas => {
+    const gl = canvas.getContext("webgl2");
+    gl.getExtension("WEBGL_lose_context").loseContext();
+  });
+  await expect(participant.page.locator(".inn-room[data-flat]")).toBeVisible();
+  await expect(seat(participant, participant)).toBeVisible();
+  await expect(action(participant, "mission-success")).toBeEnabled();
+  console.log("WebGL loss falls back to the same playable mission PASS");
   assert.deepEqual(errors, []);
-  console.log("Selection while walking, partial vote, withdrawal, replacement team, fresh vote and mission PASS");
+  console.log("Opening night, selection while walking, partial vote, withdrawal, replacement team, fresh vote and mission PASS");
 } catch (error) {
   if (errors.length) console.error(errors);
   throw error;

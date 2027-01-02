@@ -1,6 +1,7 @@
 import type { Avatar } from "../../shared/tavern";
 import type { CommandTransaction } from "./contracts";
 import type { RoomCommandPort } from "./roomPorts";
+import type { SceneEcho, SceneOp } from "../../shared/saloon";
 import type { JoinResult, RemovedPlayer, SessionSyncResult } from "../domain/roomContracts";
 
 export interface RoomChangePublisher {
@@ -97,6 +98,21 @@ export class RoomApplicationService {
   submitMission(code: string, playerId: string, token: string, failed: boolean, transaction: CommandTransaction): void {
     this.rooms.submitMission(code, playerId, token, failed);
     this.markAndSimulate(code, transaction);
+  }
+
+  nightAct(code: string, playerId: string, token: string, action: "peek" | "bow" | "rise" | "lower", transaction: CommandTransaction): void {
+    this.rooms.nightAct(code, playerId, token, action);
+    transaction.markRoomChanged(code);
+  }
+
+  /** Drinks and ambience never touch saved state, so nothing is marked for persistence. */
+  saloonAct(code: string, playerId: string, pos: { x: number; z: number } | undefined, op: SceneOp): SceneEcho {
+    return this.rooms.saloonAct(code, playerId, pos, op);
+  }
+
+  drawGun(code: string, playerId: string, token: string, transaction: CommandTransaction): void {
+    this.rooms.drawGun(code, playerId, token);
+    transaction.markRoomChanged(code);
   }
 
   chooseAssassinTarget(code: string, playerId: string, token: string, targetId: string, transaction: CommandTransaction): void {

@@ -421,11 +421,11 @@ export function mikuBody() {
 
 // Keep motion local to each actor's cloned pivots. The clips stay fixed and the
 // two locks follow at slightly different rates through a turn or a landing.
-export function animateHair(node:T.Object3D,dt:number,phase:number,run:number,sprint:number,
+export function animateHair(node:T.Object3D,dt:number,phase:number,run:number,
   jump:number,rise:number,impact:number,sit:number,head:T.Euler) {
   const s=node.userData.ponytail;
   const settle=1-Math.exp(-dt*(s>0?9:10));
-  const forward=.1+.10*sit+.345*run+.109*sprint+.27*jump+.49*rise+.09*impact
+  const forward=.1+.10*sit+.345*run+.27*jump+.49*rise+.09*impact
     +.085*run*sin(phase*5.75+s*.72);
   const spread=-.005+sin(phase*1.1+s*.3)*.023+.029*run+.107*jump+.04*impact;
   node.rotation.x=T.MathUtils.lerp(node.rotation.x,forward-.45*head.x+.035*sin(phase+s*.4),settle);

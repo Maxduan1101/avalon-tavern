@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { profile } from "../shared/tableProfile";
-import type { PrivatePlayerState, PublicRoomState } from "../shared/game";
+import type { PrivatePlayerState, PublicNight, PublicRoomState } from "../shared/game";
 
 const { socket, handlers } = vi.hoisted(() => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
@@ -272,6 +272,33 @@ function privatePlayer(overrides: Partial<PrivatePlayerState> = {}): PrivatePlay
     roleText: "忠臣", knowledge: "私密信息测试", canPropose: false, canVote: false,
     canMission: false, canFailMission: false, canAssassinate: false, ...overrides,
   };
+}
+
+function nightState(step: PublicNight["step"], overrides: Partial<PublicNight> = {}): PublicRoomState {
+  const state: PublicRoomState = { ...roomState(), phase: "reveal", tableRules: profile(5), house: [] };
+  state.night = { step, done: [], paused: false, raised: 0, looking: false, restless: 0, ...overrides };
+  state.timer = { kind: "reveal", label: "入夜", deadline: Date.now() + 45_000, durationMs: 45_000 };
+  return state;
+}
+
+/** Stands in for action buttons, which the fake app element cannot provide on its own. */
+function stubElements(actions: string[], extra: Record<string, object> = {}) {
+  const clicks = new Map<string, () => void>();
+  const find = (selector: string): object | null => {
+    const action = actions.find(name => selector === `[data-action='${name}']` || selector === `[data-action="${name}"]`);
+    if (action) return {
+      addEventListener: (event: string, callback: () => void) => { if (event === "click") clicks.set(action, callback); },
+      getAttribute: () => null,
+      classList: { add: vi.fn(), remove: vi.fn() },
+    };
+    return extra[selector] ?? null;
+  };
+  app.querySelector.mockImplementation(selector => find(selector));
+  app.querySelectorAll.mockImplementation((...args: unknown[]) => {
+    const found = find(args[0] as string);
+    return found ? [found] as never[] : [];
+  });
+  return (action: string) => clicks.get(action)!();
 }
 
 describe("Table theme phase controls", () => {
@@ -1021,5 +1048,127 @@ describe("Gallery faction grouping", () => {
     filter!();
     expect(app.innerHTML).toContain(`aria-label="${side === "good" ? "守誓者" : "藏锋者"}角色"`);
     expect(app.innerHTML).not.toContain(`class="role-card-gallery ${side === "good" ? "evil" : "good"}"`);
+  });
+});
+
+describe("Night ritual, revolver and next-round ready", () => {
+  it("keeps the opening night on the table with the card face-down and no reveal modal", async () => {
+    await import("./main");
+    handlers.get("room:state")!(nightState("peek"));
+    handlers.get("player:privateState")!(privatePlayer());
+    expect(document.body.appendChild).not.toHaveBeenCalled();
+    expect(app.innerHTML).toContain('class="inn-prompt"');
+    expect(app.innerHTML).toContain("入夜 · 看牌");
+    expect(app.innerHTML).toContain('class="role-card-display face-down"');
+    expect(app.innerHTML).not.toContain('data-action="show-own-role"');
+    expect(app.innerHTML).not.toContain("私密信息测试");
+  });
+
+  it("sends night:act with the phase when the card is turned over, then keeps it face-up", async () => {
+    const click = stubElements(["peek"]);
+    await import("./main");
+    const state = nightState("peek");
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer());
+    expect(app.innerHTML).not.toMatch(/data-action="peek" disabled/);
+    click("peek");
+    const [, payload, ack] = socket.emit.mock.calls.find(([name]) => name === "night:act")!;
+    expect(payload).toMatchObject({ action: "peek", roomCode: identity.roomCode, playerId: identity.playerId, phaseId: state.phaseId });
+    ack({ ok: true });
+    expect(app.innerHTML).toContain('data-action="show-own-role"');
+    expect(app.innerHTML).toContain("你已经看过牌了");
+    expect(app.innerHTML).toMatch(/data-action="peek" disabled/);
+    expect(document.body.appendChild).not.toHaveBeenCalled();
+  });
+
+  it("raises a called head, shows the candles while looking, then lowers it again", async () => {
+    const click = stubElements(["rise", "lower"]);
+    await import("./main");
+    const state = nightState("evil");
+    const evil = { role: "morgana", roleName: "莫甘娜", side: "evil" } as const;
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer({ ...evil, night: { called: true, raised: false, lit: [], flame: "red" } }));
+    expect(app.innerHTML).toContain("渡鸦点到了你");
+    click("rise");
+    const [, risePayload, riseAck] = socket.emit.mock.calls.find(([name]) => name === "night:act")!;
+    expect(risePayload).toMatchObject({ action: "rise", phaseId: state.phaseId });
+    riseAck({ ok: true });
+    handlers.get("room:state")!({ ...state, night: { ...state.night!, looking: true, raised: 1 } });
+    handlers.get("player:privateState")!(privatePlayer({ ...evil, night: { called: true, raised: true, lit: ["p-host", "p3"], flame: "red" } }));
+    expect(app.innerHTML).toContain("抬头看：Host、P3 面前亮着红烛。");
+    expect(app.innerHTML).toContain('class="flame-list"');
+    expect(app.innerHTML).toContain("红烛 · 藏锋者");
+    click("lower");
+    expect(socket.emit.mock.calls.filter(([name]) => name === "night:act").at(-1)![1]).toMatchObject({ action: "lower" });
+  });
+
+  it("tells a player who was not called to keep their head down", async () => {
+    await import("./main");
+    handlers.get("room:state")!(nightState("evil"));
+    handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林", night: { called: false, raised: false, lit: [], flame: null } }));
+    expect(app.innerHTML).toContain("没点到你");
+    expect(app.innerHTML).not.toContain('data-action="rise"');
+    expect(app.innerHTML).not.toContain('data-action="lower"');
+  });
+
+  it("draws my candles on the flat seats when the 3D world is unavailable", async () => {
+    stubElements([], { ".inn-world": {}, ".inn-stage": { querySelector: () => null, querySelectorAll: () => [], setAttribute: vi.fn(), removeAttribute: vi.fn() } });
+    await import("./main");
+    handlers.get("room:state")!(nightState("evil", { looking: true, raised: 1 }));
+    handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林", night: { called: true, raised: true, lit: ["p-host", "p3"], flame: "red" } }));
+    expect(app.innerHTML).toContain("data-flat");
+    expect(app.innerHTML.match(/class="seat-flame flame-red"/g)).toHaveLength(2);
+    expect(app.innerHTML).toContain('data-render-key="flame:p-host:red"');
+  });
+
+  it("hands the revolver holder the target list and tells everyone else to wait", async () => {
+    await import("./main");
+    const state: PublicRoomState = { ...roomState(), phase: "assassin", tableRules: profile(5), gun: { holder: "p-host", early: true } };
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer({ role: "merlin", roleName: "梅林" }));
+    expect(app.innerHTML).toContain("Host 掏出了左轮，正在选择目标。");
+    expect(app.innerHTML).toContain("Host 提前掏出了左轮。打错人，枪会炸膛。");
+    expect(app.innerHTML).not.toContain('data-action="assassinate"');
+    handlers.get("room:state")!({ ...state, gun: { holder: identity.playerId, early: true } });
+    handlers.get("player:privateState")!(privatePlayer({ role: "assassin", roleName: "刺客", side: "evil", canAssassinate: true, armed: true }));
+    expect(app.innerHTML).toContain("左轮在手");
+    expect(app.innerHTML).toContain("左轮已经掏出来了，收不回去");
+    expect(app.innerHTML).toContain('data-action="assassinate"');
+  });
+
+  it("draws the revolver only after the warning is confirmed", async () => {
+    const confirm = vi.fn(() => false);
+    (window as unknown as { confirm: () => boolean }).confirm = confirm;
+    const click = stubElements(["draw-gun"]);
+    await import("./main");
+    const state: PublicRoomState = { ...roomState(), phase: "team", tableRules: profile(5), house: ["quickDraw"] };
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer({ role: "assassin", roleName: "刺客", side: "evil", canDraw: true }));
+    expect(app.innerHTML).toContain('data-action="draw-gun"');
+    expect(app.innerHTML).toContain("掏出来就收不回去");
+    click("draw-gun");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(socket.emit.mock.calls.some(([name]) => name === "gun:draw")).toBe(false);
+    confirm.mockReturnValue(true);
+    click("draw-gun");
+    const [, payload] = socket.emit.mock.calls.find(([name]) => name === "gun:draw")!;
+    expect(Object.keys(payload).sort()).toEqual(["issuedAt", "phaseId", "playerId", "requestId", "roomCode", "sessionToken"]);
+  });
+
+  it("lets a guest ready up for the next round and shows the pressed state", async () => {
+    const click = stubElements(["ready"]);
+    await import("./main");
+    const state: PublicRoomState = { ...roomState(), phase: "result", winner: "good", winnerReason: "三个任务成功", tableRules: profile(5) };
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer());
+    expect(app.innerHTML).toContain('data-action="ready" aria-pressed="false"');
+    expect(app.innerHTML).toContain("准备下一局");
+    expect(app.innerHTML).not.toContain('data-action="restart"');
+    click("ready");
+    expect(socket.emit.mock.calls.find(([name]) => name === "player:setReady")![1]).toMatchObject({ ready: true });
+    handlers.get("room:state")!({ ...state, players: state.players.map(player => player.id === identity.playerId ? { ...player, ready: true } : player) });
+    expect(app.innerHTML).toContain('data-action="ready" aria-pressed="true"');
+    expect(app.innerHTML).toContain("已准备，等待其他人");
+    expect(app.innerHTML).toContain("已准备 4 / 4");
   });
 });

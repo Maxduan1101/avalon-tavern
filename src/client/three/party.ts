@@ -9,23 +9,22 @@ const capacity = 10;
 const seatRadius = 2.48, rackRadius = 2.94;
 const at = (a: number, r: number, y: number) => new T.Vector3(-r*Math.sin(a), y, r*Math.cos(a));
 
-/** The leader's draft never moves a piece on somebody else's screen. */
+/** Every seat sees the same rack, rotated into its own view. Only the captain can pick. */
 export function partyLayout(state: PublicRoomState, me: string, selected: readonly string[], questIndex?: number) {
   const players = state.players, n = players.length;
   const seat = Math.max(0,players.findIndex(p => p.id === me));
   const captain = players.findIndex(p => p.id === state.leaderId);
   const mine = me === state.leaderId;
-  const quest = mine ? questIndex ?? state.questIndex : state.questIndex;
+  const quest = questIndex ?? state.questIndex;
   const size = state.tableRules?.sizes[quest] ?? (quest === state.questIndex ? state.teamSize : getTeamSize(n,quest));
   const slots = Array.from({length:size}, (_,i) =>
     at((captain-seat)*tau/n + ((size-1)/2-i)*.167, rackRadius, .001));
-  const team = mine ? selected : [];
   const pieces = players.map(({id,avatar,position,connected},i) => {
-    const slot = slots[team.indexOf(id)];
+    const slot = slots[selected.indexOf(id)];
     // Leave the centre of the rack unobstructed from the captain's chair.
     const angle = (i-seat)*tau/n;
     const target = slot ? slot.clone().setY(.028) : at(angle-(i===captain ? .132 : 0),seatRadius,0);
-    const selectable = mine && (!!slot || team.length < size) && (!!state.tableRules || connected);
+    const selectable = mine && (!!slot || selected.length < size) && (!!state.tableRules || connected);
     return { id, target, selectable, art: AVATARS.indexOf(visibleOutfit(avatar,position)) };
   });
   return {slots, pieces, yaw: Math.PI-seat*tau/n};

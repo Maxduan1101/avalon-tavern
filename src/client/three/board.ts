@@ -183,7 +183,7 @@ interface Piece { x: number; z: number; radius: number; design: number }
 export function boardLayout(state: PublicRoomState, me: string, selected: boolean[], draftQuest?: number) {
   const count = state.phase === "lobby" ? getTargetPlayerCount(state) : state.players.length;
   const seat = Math.max(0, state.players.findIndex(player => player.id === me));
-  const current = state.phase === "team" && state.leaderId === me ? draftQuest ?? state.questIndex : state.questIndex;
+  const current = state.phase === "team" ? draftQuest ?? state.questIndex : state.questIndex;
   const pieces: Piece[] = [];
   const sizes = [];
   for (let i = 0; i < 5; i++) {

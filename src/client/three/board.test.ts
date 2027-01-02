@@ -46,12 +46,12 @@ describe("the brass mission seals", () => {
     disposeAssets(board.root);
   });
 
-  it("marks a leader's draft locally and keys out-of-order results by mission number", () => {
+  it("marks a leader's draft for the whole table and keys out-of-order results by mission number", () => {
     const state = table(5, "team");
     const designs = (id: string, draft?: number) => boardLayout(state, id, [], draft).pieces.slice(0, 5).map(p => p.design);
     const changes = (a: number[], b: number[]) => a.flatMap((v, i) => v === b[i] ? [] : [i]);
     const initial = designs("0");
-    expect(designs("3", 4)).toEqual(initial);
+    expect(designs("3", 4)).toEqual(designs("0", 4));
     expect(changes(initial, designs("0", 4))).toEqual([1, 4]);
     state.history.push({type: "vote", quest: 3, team: [], result: "fail"});
     expect(designs("0")).toEqual(initial);

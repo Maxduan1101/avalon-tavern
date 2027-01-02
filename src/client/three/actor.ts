@@ -348,7 +348,7 @@ export class Actor {
     // With a deep muzzle or a broad brim, tuck the chin instead of sending
     // the whole upper body through the table. Close the eyes at the same time.
     const classic = this.head.name==="ice";
-    const fold = classic ? mannerBow * .32 + mannerSlump * 1.35 : mannerBow * .291 + mannerSlump * .402;
+    const fold = (classic ? .32 : .291) * mannerBow + .29 * mannerSlump;
     this.chest.rotation.set(lean+gas*.264+fold+.14*mannerGun+.114*mannerCard,step*drive*.085,roll,"YXZ");
     const phone=this.head.name==="phone";
     const relaxedPose = 1-Math.max(run,jump,sit,active,mannerDrink,mannerCard,mannerGun,mannerBow,mannerSlump);
@@ -373,7 +373,7 @@ export class Actor {
     const tilt=this.blushRig ? -.058 : plush ? -.082 : phone ? -.048 : longLegs ? -.043 : -.12;
     this.head.rotation.set(
       tilt+.238*nap-.11*this.look+(longLegs ? .017:.046)*Math.cos(phase)-lean*(longLegs ? .88:.73)-.29*rise+.076*impact
-        +mannerBow * (classic ? .62 : .527) + mannerCard * .354 + mannerDrink * -.105 + mannerGun * -.22 + mannerSlump * .55,
+        +mannerBow * (classic ? .62 : .527) + mannerCard * .354 + mannerDrink * -.105 + mannerGun * -.1 + mannerSlump * .29,
       .084*nap+(longLegs ? .092:.17)*Math.sin(phase*.62)*(1-.74*run)*(1-mannerDrink)+.10*mannerDrink-.1*step*drive - mannerCard * .025 - mannerSlump * .5,
       longLegs ? .012*Math.sin(phase*.86)-.83*this.chest.rotation.z+.047*greet-.06*mannerSlump
         : (plush ? .019 : 0)-.081*hello+nap*(.248+.138*room)+.043*Math.sin(phase*.86)+this.lead*jump*(.163-.07*run)-roll*.4 - mannerSlump * .3,
@@ -606,6 +606,15 @@ export class Actor {
         arm.rotation.z = T.MathUtils.lerp(arm.rotation.z, -s*.118, curl);
         paw.rotation.x = T.MathUtils.lerp(paw.rotation.x, -.825, curl);
         paw.rotation.z = T.MathUtils.lerp(paw.rotation.z, -s*.27, curl);
+      }
+      if (mannerGun > 0 && s === 1) {
+        // Keep the wrist in front of the chest and below the chin, independent
+        // of the idle arm pose of each costume.
+        arm.rotation.x = T.MathUtils.lerp(arm.rotation.x, -1.72, mannerGun);
+        arm.rotation.z = T.MathUtils.lerp(arm.rotation.z, .12, mannerGun);
+        arm.position.z += .16 * mannerGun;
+        paw.rotation.x = T.MathUtils.lerp(paw.rotation.x, -.23, mannerGun);
+        paw.rotation.z = T.MathUtils.lerp(paw.rotation.z, 0, mannerGun);
       }
       if (mannerSlump > .01) { arm.rotation.x += mannerSlump * (.1 + s * .05); arm.rotation.z += s * mannerSlump * .1; }
       if (phone && !(s === 1 && this.carrying)) {

@@ -32,6 +32,8 @@ import { escapeHtml, getTargetPlayerCount, getTimerRemainingMs } from "./viewHel
 import * as views from "./views";
 import { nightActionOpen } from "./views/table";
 import { renderEntry } from "./views/entry";
+import { renderLeaderboard } from "./views/history";
+import type { LeaderboardPage } from "../shared/leaderboard";
 import { renderGalleryModal, renderRoleDetailModal, renderRulesModal } from "./views/helpDialogs";
 import { renderDissolveConfirmModal, renderLeaveConfirmModal, renderShareModal, renderSoloModal } from "./views/roomDialogs";
 import { VoiceChat } from "./voice";
@@ -406,7 +408,7 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
   if (!state.players.some(player => player.id === serverState.identity?.playerId)) { render(); return; }
   const stateChanged = applied.changed;
   const wasRecovering = applied.wasRecovering;
-  if (previousState?.phaseId !== state.phaseId) { uiState.mobileView = "table"; localPeekPhaseId = ""; readingCard=false; }
+  if (previousState?.phaseId !== state.phaseId) { uiState.mobileView = "table"; uiState.leaderboard = null; localPeekPhaseId = ""; readingCard=false; }
 
   // Rejoining a finished game must not replay its victory animation.
   if (!previousState) {
@@ -722,8 +724,8 @@ function renderGame(myId: string): void {
           ${playing && !seated ? tavernControls() : ""}
         </section>
         <aside class="inn-book inn-records" data-render-key="records">
-          ${lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
-          ${lobby && me.isHost ? `<button class="btn btn-danger" data-action="dissolve">${state.tableRules && !tavernRooms ? "清空圆桌" : "解散房间"}</button>` : ""}
+          ${uiState.leaderboard ? renderLeaderboard(uiState.leaderboard, me.name) : lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
+          ${!uiState.leaderboard && lobby && me.isHost ? `<button class="btn btn-danger" data-action="dissolve">${state.tableRules && !tavernRooms ? "清空圆桌" : "解散房间"}</button>` : ""}
         </aside>
       </main>
     </div>
@@ -1001,6 +1003,18 @@ function bindLandingActions(): void {
   bindModalActions();
 }
 
+function showLeaderboard(page: number): void {
+  if (!ensureServerConnected()) return;
+  const request = uiState.leaderboard = { page };
+  render();
+  socket.timeout(6000).emit("leaderboard:get", { page }, (error: Error | null, reply?: Ack & LeaderboardPage) => {
+    // A slow response must not reopen the board after a tab, room or phase change.
+    if (uiState.leaderboard !== request) return;
+    uiState.leaderboard = !error && reply?.ok ? { page, result: reply } : { page, failed: true };
+    render();
+  });
+}
+
 function bindGameActions(myId: string): void {
   bindDisplay(app!, renderEvents.signal, privateTable ? effects : undefined);
   listen(app!.querySelector("[data-stand]"),"click",()=>motion.stand());
@@ -1009,7 +1023,17 @@ function bindGameActions(myId: string): void {
     const view = button.dataset.view;
     if (view !== "table" && view !== "identity" && view !== "records") return;
     uiState.mobileView = view;
+    uiState.leaderboard = null;
     render();
+    window.scrollTo(0, 0);
+  }));
+  app!.querySelectorAll<HTMLButtonElement>("[data-leaderboard]").forEach(button => listen(button, "click", () => {
+    if (button.dataset.leaderboard === "back") {
+      uiState.leaderboard = null;
+      render();
+    } else {
+      showLeaderboard(Number(button.dataset.leaderboard));
+    }
     window.scrollTo(0, 0);
   }));
 

@@ -6,7 +6,7 @@ import { formatRoleKnowledge, formatRoleKnowledgeInfo, formatRoleName, formatRol
 import { escapeHtml, getTargetPlayerCount } from "../viewHelpers";
 import type { GameViewContext } from "./context";
 import { hasLooked, nightActionOpen, renderFlameList } from "./table";
-import { recordMarkup } from "./history";
+import { leaderboardButton, recordMarkup } from "./history";
 
 export function renderRoleConfiguration(context: GameViewContext, state: PublicRoomState): string {
   const { roleConfigurationExpanded } = context;
@@ -91,7 +91,7 @@ export function renderLobbyRoster(context: GameViewContext, myId: string): strin
   const vacancies = state.targetPlayerCount - state.players.length;
   const showTally = state.players.some(p => p.record);
   const disabled = !context.serverConnected || state.recovery || context.pendingActions.has("room:addAI") ? "disabled" : "";
-  return `<section class="lobby-roster"><h2>玩家列表 <small>${state.players.length} / ${state.targetPlayerCount}</small></h2>
+  return `<section class="lobby-roster"><h2 class="ledger-heading">玩家列表 <small>${state.players.length} / ${state.targetPlayerCount}</small>${leaderboardButton()}</h2>
     ${state.hostId === myId && vacancies > 0 ? `<div class="npc-seats">
       <button data-action="add-npc" data-add-npc="1" aria-label="添加一名 NPC" ${disabled}>${icon("plus", 16)} NPC</button>
       ${vacancies > 1 ? `<button data-action="add-npc" data-add-npc="${vacancies}" ${disabled}>NPC 补满空座</button>` : ""}

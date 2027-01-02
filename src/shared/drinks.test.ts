@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MEASURES, POURS, SIPS, brew, validMix, type Kick } from "./drinks";
+import { brew } from "../server/drinkBook";
+import { MEASURES, POURS, SIPS, validMix, type Kick } from "./drinks";
 
 const pours = POURS.map((_, i) => i);
 /** Every glass the bar can fill, pours in ascending order. */
@@ -33,13 +34,13 @@ const RECIPES: [mix: string, name: string, kick: Kick, color?: number][] = [
   ["334", "沼泽奶昔", "bubbles", 0x9dbb6a],
   ["345", "梅林的胡子", "sparkle", 0xb8b39a],
 ];
-const secret = new Set(RECIPES.map(([mix]) => mix));
-const NAMELESS = GLASSES.filter(mix => !secret.has(mix.join("")));
+
+const NAMELESS = GLASSES.filter(mix => !brew(mix).named);
 
 describe("the self-service bar", () => {
-  it("has six pours, three to a glass, four sips", () => {
-    expect([POURS.length, MEASURES, SIPS]).toEqual([6, 3, 4]);
-    expect(GLASSES).toHaveLength(56);
+  it("has eighteen pours, three to a glass, four sips", () => {
+    expect([POURS.length, MEASURES, SIPS]).toEqual([18, 3, 4]);
+    expect(GLASSES).toHaveLength(1140);
   });
 
   it.each(RECIPES)("%s is %s", (mix, name, kick, color) => {
@@ -53,7 +54,10 @@ describe("the self-service bar", () => {
   });
 
   it("calls everything else a nameless special without side effects", () => {
-    expect(NAMELESS).toHaveLength(56 - RECIPES.length);
+    expect(NAMELESS.length).toBeGreaterThan(0);
+    const named = GLASSES.map(brew).filter(d=>d.named);
+    expect(new Set(named.map(d=>d.name)).size).toBeGreaterThan(320);
+    expect(new Set(named.map(d=>d.grade))).toEqual(new Set([2,3,4,5]));
     for (const mix of NAMELESS) {
       const cup = brew(mix);
       expect(cup, mix.join("")).toMatchObject({ kick: "none", named: false });

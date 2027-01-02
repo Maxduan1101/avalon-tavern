@@ -55,7 +55,7 @@ export const HOUSE_RULES: Record<HouseRuleId, HouseRule> = {
   },
   quickNight: {
     name: "速夜",
-    blurb: "所有人同时抬头，各看各的烛火。开局约二十秒。",
+    blurb: "所有人同时睁眼，各看各的烛火。每个人确认看完后天亮。",
   },
 };
 

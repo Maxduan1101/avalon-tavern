@@ -70,7 +70,7 @@ describe("tavern walking physics", () => {
   });
 
   it.each([WALK_SPEED / 2, WALK_SPEED])("walks at the requested pace of %f world units per second", speed => {
-    let m = rest(-4.5, -4.4), settled = 0;
+    let m = rest(-4.5, -TABLE.seat - 1.5), settled = 0;
     for (let i = 0; i < 90; i++) {
       m = step(m, 1, 0, 1 / 60, speed);
       if (i === 29) settled = m.x;

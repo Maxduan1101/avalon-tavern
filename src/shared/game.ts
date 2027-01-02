@@ -34,8 +34,16 @@ export interface RoleDef {
   text: string;
 }
 
+/** A seat's tally in this room only. Absent before its first decision. */
+export interface RoomRecord {
+  wins: number;
+  losses: number;
+}
+
 export interface PlayerPublic {
   id: string;
+  isAI?: boolean;
+  record?: RoomRecord;
   avatar?: import("./tavern").Avatar;
   name: string;
   isHost: boolean;
@@ -62,6 +70,8 @@ export interface QuestHistoryEntry {
   voteDetails?: { playerId: string; approved: boolean }[];
   forced?: boolean;
   fails?: number;
+  /** The table's single anonymous reveal order, absent from older saves and non-tavern games. */
+  cards?: ("success" | "fail")[];
   result?: "success" | "fail";
 }
 
@@ -73,7 +83,7 @@ export interface PublicRoomState {
   night?: PublicNight | null;
   /** Someone is pointing the revolver. `early` means it came out before the finale. */
   gun?: { holder: string; early: boolean } | null;
-  /** The living part of the hall: lamp, record, fire, cat, darts and every glass on the tables. */
+  /** Shared lights, windows, door and drinks in the live room. */
   scene?: import("./saloon").TableScene;
   phaseId: string;
   revision?: number;
@@ -118,15 +128,17 @@ export interface PublicNight {
   paused: boolean;
   /** How many of the called players have raised their head (a count, never names). */
   raised: number;
-  /** The look is underway: heads will come back down on their own. */
+  /** Everyone called has raised their head. Waiting for individual confirmations. */
   looking: boolean;
   /** Told at dawn: how many people raised their head without being called. */
   restless: number;
 }
 
-/** Sent to one player, only while the raven is calling them. */
+/** Sent to one player, only while the bartender is calling them. */
 export interface PrivateNight {
   called: boolean;
+  /** I raised my head and am waiting for others. No sight yet. */
+  waiting?: true;
   raised: boolean;
   /** Empty until the player raises their own head. */
   lit: string[];

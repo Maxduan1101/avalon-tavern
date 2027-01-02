@@ -2,24 +2,24 @@ import type { RoleKey } from "./game";
 import { evilRole, type HouseRuleId } from "./houseRules";
 
 /**
- * The opening night, hosted by the raven behind the bar.
+ * The opening night, hosted by the bartender.
  *
- * Everyone looks at their card, then everyone lowers their head. The raven
+ * Everyone looks at their card, then everyone lowers their head. The bartender
  * calls one group at a time and a called player raises their own head. They see
  * candles burning in front of the people they should know, once. Nothing about
  * who was called or what they saw ever reaches another player's screen.
  */
 export const NIGHT_STEPS = ["peek", "bow", "evil", "gun", "merlin", "percival", "kin", "together", "dawn"] as const;
 export type NightStep = typeof NIGHT_STEPS[number];
+/** Only the current action needs a button. */
+export const NIGHT_STEP_LABEL: Record<NightStep, string> = {
+  peek: "入夜", bow: "入夜", evil: "藏锋者", gun: "刺客取枪",
+  merlin: "梅林", percival: "派西维尔", kin: "平民", together: "全员", dawn: "天亮",
+};
 /** Candle colours carry the meaning: red is evil, blue may be Merlin, gold is a friend. */
 export type Flame = "red" | "blue" | "gold";
 
-/** Generous limits, so one distracted friend never blocks the whole table. */
-export const PEEK_MS = 45_000;
-export const BOW_MS = 15_000;
-export const CALL_MS = 10_000;
-export const LOOK_MS = 6_500;
-export const TAKE_MS = 7_000;
+/** All decisions are manual. Only the transition back to daylight is timed. */
 export const DAWN_MS = 5_000;
 
 export interface NightPlayer { id: string; role: RoleKey }

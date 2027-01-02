@@ -16,6 +16,7 @@ export interface GameViewContext {
   flat?: boolean;
   /** During the opening night: this player has already looked at their own card. */
   peeked?: boolean;
+  reading?: boolean;
   /** During a called night step: this player has already raised their head. */
   raised?: boolean;
 }

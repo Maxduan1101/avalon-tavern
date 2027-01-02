@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PublicRoomState, QuestHistoryEntry } from "../../shared/game";
+import type { PublicNight, PublicRoomState, QuestHistoryEntry } from "../../shared/game";
+import { profile } from "../../shared/tableProfile";
+import { direction } from "../bartender";
 import type { GameViewContext } from "./context";
 
 vi.mock("../icons", () => ({ icon: (name: string) => `<svg data-icon="${name}"></svg>` }));
@@ -33,7 +35,86 @@ function context(publicState: PublicRoomState, extra: Partial<GameViewContext> =
   };
 }
 
+describe("public night announcements", () => {
+  function night(step: PublicNight["step"], tableRules = profile(5)): PublicRoomState {
+    return state({
+      phase: "reveal", tableRules,
+      night: { step, raised: 0, looking: false, done: [], paused: false, restless: 0 },
+    });
+  }
+
+  it.each([
+    ["peek", /看.*身份牌/],
+    ["bow", /所有人.*闭眼/],
+    ["evil", /刺客、莫甘娜.*睁眼.*确认/],
+    ["gun", /刺客.*睁眼.*枪/],
+    ["merlin", /梅林.*睁眼.*红烛.*坏人/],
+    ["percival", /派西维尔.*睁眼.*蓝烛.*梅林.*莫甘娜/],
+    ["kin", /平民.*睁眼.*同伴/],
+    ["together", /所有人.*睁眼/],
+    ["dawn", /天亮.*睁眼/],
+  ] as const)("announces %s at the table without naming players or showing a timer", (step, prompt) => {
+    const room = night(step, profile(step === "kin" ? 6 : 5));
+    const guide = direction(room)!;
+    expect(guide.cue).toBe(step);
+    expect(guide.line).toMatch(prompt);
+    expect(guide.line).not.toMatch(/P\d|p_[a-e]|渡鸦点名/);
+    const table = renderRoundTable(context(room), ids[0], "obsolete countdown");
+    expect(table).toContain(guide.line);
+    expect(table).not.toContain("obsolete countdown");
+  });
+
+  it("only names the roles who share the call under this table's rules", () => {
+    const evil = direction(night("evil", profile(9)))!;
+    expect(evil.line).toContain("莫德雷德");
+    expect(evil.line).not.toContain("奥伯伦");
+    const classic = direction(night("evil", profile(8, "classic")))!;
+    expect(classic.line.match(/爪牙/g)).toHaveLength(1);
+    expect(classic.line).not.toContain("莫甘娜");
+    const cast = profile(5);
+    cast.roles = ["merlin", "percival", "servant", "minion", "mordred"];
+    const withoutAssassin = direction(night("evil", cast))!;
+    expect(withoutAssassin.cue).toBe("allEvil");
+    expect(withoutAssassin.line).toMatch(/爪牙、莫德雷德.*睁眼/);
+    expect(withoutAssassin.line).not.toContain("刺客");
+    expect(direction(night("percival", cast))!.line).not.toContain("莫甘娜");
+  });
+
+  it("stops calling for eyes to open during a disconnect or server recovery", () => {
+    const room = night("evil");
+    room.night!.paused = true;
+    expect(direction(room)).toBeUndefined();
+    room.night!.paused = false;
+    room.recovery = { deadline: 30_000, connected: 1, expected: 5 };
+    expect(direction(room)).toBeUndefined();
+    expect(renderRoundTable(context(room), ids[0])).not.toContain("请睁眼");
+  });
+});
+
 describe("round table staging", () => {
+  it("keeps exact room totals in the roster, record book and settlement even beyond the stack limit", async () => {
+    const { renderLobbyRoster } = await import("./identity");
+    const { renderHistoryPanel } = await import("./history");
+    const { renderActionPanel } = await import("./actions");
+    const room = state({ phase: "lobby" });
+    expect(renderLobbyRoster(context(room), ids[0])).not.toContain("inn-tally");
+    room.players[0].record = { wins: 12, losses: 5 };
+    room.players[1].isAI = true;
+    room.players[1].name = "<friend>";
+    const mark = 'aria-label="本桌 12 胜 5 负"';
+    expect(renderLobbyRoster(context(room), ids[0])).toContain(mark);
+    expect(renderRoundTable(context(room), ids[0])).toContain('class="inn-npc">NPC');
+    room.phase = "team";
+    const history = renderHistoryPanel(context(room));
+    expect(history).toContain(mark);
+    expect(history).toContain("&lt;friend&gt;");
+    expect(history).toContain('aria-label="本桌 0 胜 0 负"');
+    room.phase = "result";
+    room.winner = "evil";
+    room.revealedRoles = [{ playerId: ids[0], role: "assassin", side: "evil", roleName: "刺客", servantVariant: null }];
+    expect(renderActionPanel(context(room), ids[0])).toContain(mark);
+  });
+
   it("keeps cast votes face-down until the vote is decided", () => {
     const voting = state({ phase: "vote", proposal: ["p_a", "p_b"], voteSubmitted: ["p_a", "p_c"] });
     expect(ids.map(id => seatVoteToken(voting, id))).toEqual(["sealed", null, "sealed", null, null]);

@@ -1,9 +1,14 @@
-import type { PublicRoomState, QuestHistoryEntry } from "../../shared/game";
+import type { PublicRoomState, QuestHistoryEntry, RoomRecord } from "../../shared/game";
 import { icon } from "../icons";
 import { seatPortraitMarkup } from "../portraits";
 import { getCompletedQuestDetails } from "../questDetails";
 import { escapeHtml } from "../viewHelpers";
 import type { GameViewContext } from "./context";
+
+/** The two inks match the little pigs over a seat. */
+export function recordMarkup(record?: RoomRecord): string {
+  return record ? `<small class="inn-tally" aria-label="本桌 ${record.wins} 胜 ${record.losses} 负"><b>${record.wins}胜</b><b>${record.losses}负</b></small>` : "";
+}
 
 export function renderHistoryPanel(context: GameViewContext): string {
   const { publicState, expandedVoteRecords } = context;
@@ -20,6 +25,10 @@ export function renderHistoryPanel(context: GameViewContext): string {
         <span>对局记录</span>
       </div>
       <div class="history-list">
+        ${state.players.some(p => p.record) ? `<details class="inn-ledger" data-render-key="room-tallies">
+          <summary>本桌战绩</summary>
+          ${state.players.map(p => `<div><span>${escapeHtml(p.name)}</span>${recordMarkup(p.record ?? { wins: 0, losses: 0 })}</div>`).join("")}
+        </details>` : ""}
         ${entries.length ? entries.map((entry, index) => {
           const teamNames = entry.team
             .map((id) => state.players.find((player) => player.id === id)?.name ?? "?")

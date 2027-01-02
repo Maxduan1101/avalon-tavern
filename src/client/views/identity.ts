@@ -5,7 +5,8 @@ import { portraitMarkup, rolePortraitCell, seatPortraitMarkup } from "../portrai
 import { formatRoleKnowledge, formatRoleKnowledgeInfo, formatRoleName, formatRoleText } from "../roleLabels";
 import { escapeHtml, getTargetPlayerCount } from "../viewHelpers";
 import type { GameViewContext } from "./context";
-import { hasLooked, renderFlameList } from "./table";
+import { hasLooked, nightActionOpen, renderFlameList } from "./table";
+import { recordMarkup } from "./history";
 
 export function renderRoleConfiguration(context: GameViewContext, state: PublicRoomState): string {
   const { roleConfigurationExpanded } = context;
@@ -51,12 +52,14 @@ export function renderRolePanel(context: GameViewContext): string {
   }
 
   const sideClass = priv.side === "good" ? "good" : priv.side === "evil" ? "evil" : "";
-  // During the raven's night the card stays face-down until this player looks at it,
-  // and plain-text knowledge gives way to the candles the raven lights.
+  // During the bartender's night the card stays face-down until this player looks at it,
+  // and plain-text knowledge gives way to the candles the bartender lights.
   const night = publicState.night ?? null;
   const mine = night ? priv.night ?? null : null;
-  const looked = hasLooked(context, context.identity?.playerId ?? priv.playerId);
+  const playerId = context.identity?.playerId ?? priv.playerId;
+  const looked = hasLooked(context, playerId);
   const faceDown = !!night && (night.step === "peek" || night.step === "bow") && !looked;
+  const canPeek = !publicState.recovery && nightActionOpen(context, playerId, "peek");
   const lit = mine?.lit ?? [];
   // A "notes" table lets a player who has looked at their card read what the night showed them.
   const notes = !!night && !!publicState.house?.includes("notes") && looked;
@@ -68,10 +71,9 @@ export function renderRolePanel(context: GameViewContext): string {
     <div class="role-panel">
       <div class="section-heading"><h2>我的身份</h2><button class="icon-btn" data-action="toggle-private" title="${hidePrivateRole ? "显示身份" : "隐藏身份"}" aria-label="${hidePrivateRole ? "显示身份" : "隐藏身份"}">${icon(hidePrivateRole ? "hidden" : "eye")}</button></div>
       ${hidePrivateRole ? `<div class="private-hidden">${icon("shield", 54)}<p>身份已隐藏</p></div>` : faceDown ? `
-      <div class="role-card-display face-down" data-action="peek" role="button" tabindex="0" title="翻开身份牌" aria-label="翻开身份牌">
+      <div class="role-card-display face-down"${canPeek ? ' data-action="peek" role="button" tabindex="0" aria-label="看牌"' : ""}>
         <div class="role-card-back">${icon("shield", 54)}</div>
-        <div class="role-name">身份牌</div>
-        <div class="role-description">${night?.step === "peek" ? "牌还扣着。翻开看一眼，再把头低下去。" : "牌还扣着，你还没看过。"}</div>
+        <div class="role-name">${canPeek ? "看牌" : "身份牌"}</div>
       </div>` : `
       <div class="role-card-display ${sideClass} role-card-clickable" data-action="show-own-role" role="button" tabindex="0" title="查看角色卡" aria-label="查看角色卡">
         ${portraitMarkup(rolePortraitCell(priv.role, priv.servantVariant), "role-art")}
@@ -85,11 +87,16 @@ export function renderRolePanel(context: GameViewContext): string {
 }
 
 export function renderLobbyRoster(context: GameViewContext, myId: string): string {
-  const { publicState } = context;
-
-  const state = publicState!;
+  const { publicState: state } = context;
+  const vacancies = state.targetPlayerCount - state.players.length;
+  const showTally = state.players.some(p => p.record);
+  const disabled = !context.serverConnected || state.recovery || context.pendingActions.has("room:addAI") ? "disabled" : "";
   return `<section class="lobby-roster"><h2>玩家列表 <small>${state.players.length} / ${state.targetPlayerCount}</small></h2>
-    ${state.players.map(p => `<div class="roster-row">${seatPortraitMarkup(p.position, "roster-art", p.avatar)}<div><strong>${escapeHtml(p.name)}</strong><span>${!p.connected ? "离线" : p.isHost ? "房主" : p.ready ? "已准备" : "未准备"}</span></div>${state.hostId === myId && p.id !== myId ? `<button class="icon-btn" data-kick="${p.id}" title="移除 ${escapeHtml(p.name)}" aria-label="移除 ${escapeHtml(p.name)}">${icon("remove")}</button>` : ""}</div>`).join("")}
+    ${state.hostId === myId && vacancies > 0 ? `<div class="npc-seats">
+      <button data-action="add-npc" data-add-npc="1" aria-label="添加一名 NPC" ${disabled}>${icon("plus", 16)} NPC</button>
+      ${vacancies > 1 ? `<button data-action="add-npc" data-add-npc="${vacancies}" ${disabled}>NPC 补满空座</button>` : ""}
+    </div>` : ""}
+    ${state.players.map(p => `<div class="roster-row">${seatPortraitMarkup(p.position, "roster-art", p.avatar)}<div><strong>${escapeHtml(p.name)}</strong><span>${!p.connected ? "离线" : p.isHost ? "房主" : p.isAI ? "NPC" : p.ready ? "已准备" : "未准备"}${showTally ? recordMarkup(p.record ?? { wins: 0, losses: 0 }) : ""}</span></div>${state.hostId === myId && p.id !== myId ? `<button class="icon-btn" data-kick="${p.id}" title="移除 ${escapeHtml(p.name)}" aria-label="移除 ${escapeHtml(p.name)}">${icon("remove")}</button>` : ""}</div>`).join("")}
     <button class="btn btn-secondary" data-action="show-share">${icon("share")} 邀请好友</button>
     </section>`;
 }

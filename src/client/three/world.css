@@ -279,6 +279,17 @@
   border:1px solid #ffffff1a; border-radius:7px; min-height:36px; padding:4px 7px;
 }
 .head-pad button:active { background:#734c24; border-color:#f8ce79; }
+.head-pad button:disabled { opacity:.38; cursor:default; }
+.head-pad [data-neck=toggle] {
+  grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; padding:4px 10px;
+}
+.head-pad [data-neck=toggle] span {
+  display:flex; align-items:center; justify-content:space-between; gap:6px; padding:3px 6px;
+  border-radius:14px; background:#35404e; color:#dbe2ed; font-size:12px; line-height:1.2;
+}
+.head-pad [data-neck=toggle] span::after { content:""; width:12px; height:12px; border-radius:50%; background:currentColor; }
+.head-pad [data-neck=toggle][aria-pressed=true] span { background:#705327; color:#ffe0a0; }
+.head-pad [data-neck=toggle][aria-pressed=false] span { flex-direction:row-reverse; }
 .head-pad [data-neck=KeyV] { grid-column:1/-1; color:#f2cb87; }
 .head-pad kbd { font:12px monospace; color:#dda758; }
 @media(pointer:coarse) {

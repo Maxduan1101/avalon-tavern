@@ -4,6 +4,40 @@ import { MAX_REACH, headAllowed } from "../../shared/tavern";
 import { validateEvent } from "../../server/security";
 
 describe("Seated movement", () => {
+  it("retracts on switch-off and drops held touches and keys until pressed again", () => {
+    const motion = new HeadMotion();
+    expect(motion.movementEnabled).toBe(true);
+    motion.press("KeyW", 0);
+    motion.press("ArrowUp", 0, "touch1");
+    motion.update(.3, 300, 0, 0);
+    expect(motion.packet(300)!.z).toBeGreaterThan(0);
+    motion.movementEnabled = false;
+    expect(motion.update(.05, 350, 1, .3).z).toBeGreaterThan(0);
+    motion.update(.6, 950, 1, .3);
+    expect(motion.packet(950)).toEqual({ x:0, y:0, z:0, yaw:0, pitch:0, mouth:0, wave:0 });
+    for (const code of ["KeyW","KeyA","KeyS","KeyD","ArrowLeft","ArrowRight","ArrowUp","ArrowDown"]) {
+      expect(motion.press(code, 1000)).toBe(true);
+      expect(motion.update(.2, 1200, -1, -.3)).toMatchObject({ x:0, y:0, z:0 });
+    }
+    expect(motion.packet(2200)).toBeUndefined();
+    motion.movementEnabled = true;
+    expect(motion.update(.1, 2300, 0, 0)).toMatchObject({ x:0, y:0, z:0 });
+    motion.press("KeyW", 2300);
+    expect(motion.update(.1, 2400, 0, 0).z).toBeGreaterThan(0);
+  });
+
+  it("keeps the switch off across seat resets without muting deliberate gestures", () => {
+    const motion = new HeadMotion();
+    motion.movementEnabled = false;
+    motion.reset();
+    motion.press("ArrowRight", 0, "touch1");
+    motion.press("KeyO", 0, "touch2");
+    motion.press("Digit1", 0);
+    expect(motion.update(.3, 300, .8, .3)).toMatchObject({ x:0, y:0, z:0, yaw:0, pitch:0, wave:1, mouth:1 });
+    motion.press("Digit3", 500);
+    expect(Math.abs(motion.update(.05, 850, 0, 0).pitch)).toBeGreaterThan(.25);
+  });
+
   it("extends in the gaze direction, holds on release and retracts independently of gaze", () => {
     const motion = new HeadMotion();
     motion.press("KeyW",0);

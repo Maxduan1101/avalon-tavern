@@ -232,10 +232,15 @@ async function checkSeats(peers) {
     await expect(changed).toHaveClass(/\bfumo-art\b/);
     await expect(changed).toHaveCSS("background-position", newPosition);
   }
-  // Wrap backwards from the first portrait and wear the last one from its full-length preview.
+  // Wrap past the optional animals, then check the original atlas and wear the last house outfit.
   const host = peers[0];
   await act(host, "wardrobe");
   const preview = host.page.locator(".guise-folio");
+  for (const avatar of outfits.slice(HOUSE_AVATARS.length).reverse()) {
+    await activate(host, preview.locator('[data-turn="-1"]'));
+    await expect(preview).toHaveAttribute("data-look", avatar);
+    await expect(preview.locator(".guise-figure")).toHaveCSS("background-image", /\/assets\/animals\/\w+\.png/);
+  }
   await activate(host, preview.locator('[data-turn="-1"]'));
   await expect(preview).toHaveAttribute("data-look", "blush");
   await expect(preview.locator(".guise-figure")).toHaveCSS("background-position", "100% 100%");

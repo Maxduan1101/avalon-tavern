@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { POURS, type Kick, type Seal } from "./drinks";
+import { POURS, type DrinkEffects, type Kick, type Seal } from "./drinks";
 import { FIXTURES } from "./fixtures";
 
 export interface CupState { mix: number[]; left: number; seal?: Seal }
 export type RestingGlass = { id:number; x:number; z:number; cup:CupState };
 export interface TableScene {
   cups: Record<string, CupState>;
+  effects?: Record<string, DrinkEffects>;
   placed?: RestingGlass[];
   /** Active fixture ids. Omitted for the default lighting, [] for all off and closed. */
   fixtures?: number[];
@@ -30,7 +31,7 @@ export type SceneEcho =
   | { k: "pour"; playerId: string; pour: number }
   | { k: "place"; playerId: string; glass: RestingGlass }
   | { k: "collect"; playerId: string; id:number; cup:CupState }
-  | { k: "sip"; playerId: string; left: number; kick: Kick; color: number; mix: number[] };
+  | { k: "sip"; playerId: string; left: number; kick: Kick; color: number; mix: number[]; effects: DrinkEffects };
 
 export const SCENE_COOLDOWN_MS = 220;
 export const SIP_COOLDOWN_MS = 900;

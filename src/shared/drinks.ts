@@ -22,12 +22,14 @@ export const MEASURES = 3;
 export const SIPS = 4;
 
 
-export type Kick = "none" | "glow" | "smoke" | "bubbles" | "blush" | "hiccup" | "sparkle" | "frost" | "flame" | "sober";
+export const KICKS = ["none", "glow", "smoke", "bubbles", "blush", "hiccup", "sparkle", "frost", "flame", "sober"] as const;
+export type Kick = typeof KICKS[number];
 export interface Cup { mix: number[]; left: number }
 export type Grade = 1 | 2 | 3 | 4 | 5;
+/** In order of first sip, with the highest quality tasted in this room. */
+export interface DrinkEffects { kinds: Kick[]; grade: Grade }
 export interface Seal { name: string; color: number; kick: Kick; grade: Grade }
 export interface Brew extends Seal { note: string; named: boolean }
-export const briskMs = 24_000;
 export const strideFactor = (grade: Grade) => 1 + grade * .065;
 
 const channels = (color: number) => [color >> 16 & 255, color >> 8 & 255, color & 255];

@@ -20,7 +20,7 @@ export function along(plan: WalkPlan, now: number): Point {
 const thousandth = (n: number) => Math.round(unit(n) * 1000);
 
 export function encodeWalk(pose: MovePose): WalkPacket {
-  const flags = Number(pose.jump) + 2 * Number(pose.seated);
+  const flags = pose.flying && !pose.seated ? 4 : Number(pose.jump) + 2 * Number(pose.seated);
   const x = thousandth(pose.x), y = thousandth(pose.y), to = pose.route;
   if (!to || pose.seated) return [x, y, flags];
   return [x, y, flags, thousandth(to.x), thousandth(to.y), Math.round(to.ms)];
@@ -29,6 +29,7 @@ export function encodeWalk(pose: MovePose): WalkPacket {
 export function decodeWalk(packet: WalkPacket): MovePose {
   const [x, y, flags] = packet;
   const pose: MovePose = { x: x / 1000, y: y / 1000, jump: !!(flags & 1), seated: !!(flags & 2) };
+  if (flags === 4) pose.flying = true;
   if (packet.length === 6) pose.route = { x: packet[3] / 1000, y: packet[4] / 1000, ms: packet[5] };
   return pose;
 }

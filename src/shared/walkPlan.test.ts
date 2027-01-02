@@ -8,6 +8,7 @@ const route = { x: .75, y: .125, ms: 900 };
 describe("walk packets", () => {
   it.each<[string, MovePose, WalkPacket]>([
     ["standing", still, [500, 250, 0]],
+    ["hovering", { ...still, flying: true }, [500, 250, 4]],
     ["jumping on the spot", { ...still, jump: true }, [500, 250, 1]],
     ["sitting", { ...still, seated: true }, [500, 250, 2]],
     ["bouncing in the chair", { ...still, jump: true, seated: true }, [500, 250, 3]],

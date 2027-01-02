@@ -1,4 +1,4 @@
-export type TavernAction = "jump" | "dash" | "land" | "step" | "stamp" | "finish" | "fart" | "dice";
+export type TavernAction = "jump" | "land" | "step" | "fart" | "dice" | "pick" | "pour" | "clink";
 type Surface = "wood" | "felt" | "crate";
 export interface TavernSoundOptions {
   gain?: number;
@@ -15,8 +15,8 @@ const clamp = (n: number, low = 0) => Number.isFinite(n) ? Math.max(low, Math.mi
 // Dry duration, peak ceiling, RMS target. Leave room for simultaneous players.
 const levels: Record<TavernAction, [number, number, number]> = {
   step: [.21, .14, .022], land: [.29, .31, .047], jump: [.26, .24, .04],
-  dash: [.38, .25, .042], stamp: [.39, .32, .049], finish: [.84, .36, .053],
   fart: [.72, .24, .048], dice: [1.15, .28, .029],
+  pick: [.17, .085, .013], pour: [.59, .115, .019], clink: [.35, .083, .011],
 };
 
 // Synthesize each short mono clip only on first use. Bounces, fabric and room
@@ -68,21 +68,13 @@ function renderClip(ctx: BaseAudioContext, action: TavernAction, surface: Surfac
 
   switch (action) {
     case "step":
-    case "land":
-    case "stamp": {
+    case "land": {
       const heavy = action !== "step";
       // Heel, toe and a tiny skid. Cloth absorbs most of the bright contact.
       sole(0, 1);
       sole(random(.027, .049), heavy ? .68 : .42);
       brush(.023, heavy ? .155 : .122, surface === "felt" ? 980 : 2700, 480, .46, .31);
       if (heavy) knock(.002, 94 * pitch, .19, .67, .58);
-      if (action === "stamp") {
-        // The checkpoint latch snaps shut and its metal disk briefly rings.
-        brush(.058, .031, 5200, 1200, 1.7);
-        knock(.06, 1070 * pitch, .265, .39, .002);
-        knock(.061, 2463 * pitch, .16, .19, .002);
-        knock(.088, 1620 * pitch, .126, .15, .003);
-      }
       break;
     }
     case "jump":
@@ -91,10 +83,36 @@ function renderClip(ctx: BaseAudioContext, action: TavernAction, surface: Surfac
       brush(.028, .214, 340, 1110, 1, .35);
       brush(.065, .147, 2200, 4000, .22, .36);
       break;
-    case "dash":
-      brush(0, .279, 360, 1480, 1.1, .42);
-      brush(.058, .303, 710, 140, .86, .3);
-      brush(.033, .219, 3400, 1100, .29, .47);
+    case "pick":
+      // The base slides on the shelf before the heavy glass lifts free.
+      brush(0, .076, 430, 1870, .62, .42);
+      knock(.041, 173 * pitch, .082, .58, .14);
+      knock(.046, 754 * pitch, .12, .26, .009);
+      knock(.046, 1905 * pitch, .062, .12, .003);
+      break;
+    case "pour": {
+      // A thin stream with irregular gulps as air enters the bottle.
+      brush(0, .502, 1240, 3020, .26, .41);
+      for (let at = .012; at < .4; at += random(.092, .134)) {
+        const body = random(240, 370) * pitch;
+        knock(at, body, .148, .63, -.62);
+        knock(at + .014, body * 1.76, .088, .24, -.46);
+        brush(at, .092, 420, 2150, .53, .25);
+      }
+      // Tiny high splashes in the receiving glass, then one last drop.
+      for (let at = .036; at < .48; at += random(.013, .034)) {
+        knock(at, random(850, 2160), .04, random(.048, .115), -.48);
+      }
+      knock(.504, 917 * pitch, .076, .23, -.65);
+      break;
+    }
+    case "clink":
+      // A brief contact and the inharmonic resonances of the tumbler rim.
+      brush(0, .027, 3370, 960, .39);
+      knock(0, 357 * pitch, .063, .24);
+      knock(.002, 1590 * pitch, .335, .46, .001);
+      knock(.002, 2598 * pitch, .195, .19, .002);
+      knock(.003, 4080 * pitch, .092, .073, .001);
       break;
     case "dice": {
       brush(0, .142, 2400, 950, .46, .39);
@@ -110,16 +128,6 @@ function renderClip(ctx: BaseAudioContext, action: TavernAction, surface: Surfac
       }
       break;
     }
-    case "finish":
-      // A party popper: paper tears, a cork pops, confetti scatters and settles.
-      knock(.012, 122 * pitch, .21, .88, .96);
-      brush(0, .089, 3500, 320, 2.1);
-      brush(.029, .53, 950, 240, .96, .19);
-      for (let i = 0; i < 24; i++) {
-        const at = random(.055, .687);
-        brush(at, random(.024, .113), random(1900, 5100), 840, (.84 - at) * .84, .22);
-      }
-      break;
     case "fart": {
       // Irregular bursts of air through fluttering lips. Pitch and pressure
       // both fall, with a short break before the last puff.
@@ -219,7 +227,7 @@ export class TavernSound {
     if (busy >= (action === "step" ? 5 : 14)) return;
     const speed = clamp(options.speed ?? .5);
     const surface = options.surface ?? "wood";
-    const family = action === "step" || action === "land" || action === "jump" || action === "stamp"
+    const family = action === "step" || action === "land" || action === "jump"
       ? action + surface : action;
     const index = ((this.variants.get(family) ?? -1) + 1) % 3;
     this.variants.set(family, index);
@@ -241,6 +249,9 @@ export class TavernSound {
       level.disconnect();
       pan.disconnect();
     };
-    source.start();
+    // Counter tips the bottle for 38% of its 1.24 s animation before liquid flows.
+    // Scheduling on the audio clock lets mute and page hide cancel even a pending pour.
+    if (action === "pour") source.start(ctx.currentTime + 1.24 * .38);
+    else source.start();
   }
 }

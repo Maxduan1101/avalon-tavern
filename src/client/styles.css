@@ -3688,5 +3688,3 @@ select:focus {
     scroll-behavior: auto !important;
   }
 }
-
-.table-rules{margin:.7rem 0;line-height:1.6}.table-rules summary{cursor:pointer;padding:.5rem 0}.table-rules p{margin:.5rem 0}.profile-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:.5rem}.profile-grid label{display:block}.profile-grid input:not([type=checkbox]),.profile-grid select,.table-rules select{width:100%;padding:.5rem;min-height:36px}.table-rules button{margin-top:.6rem}

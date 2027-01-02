@@ -1,3 +1,4 @@
+import { mustSit } from "../shared/floorPlan";
 import { io, type Socket } from "socket.io-client";
 import type { PrivatePlayerState, PublicRoomState } from "../shared/game";
 import { privateTable, readEditor, ruleEditor, renderTableRules } from "./privateTable";
@@ -21,9 +22,11 @@ import { TavernSound } from "./tavernSound";
 import { TavernMotion } from "./tavernMotion";
 import { avatarPicker, bindAvatarPicker, saveAvatar, savedAvatar, webglCanvas } from "./tavernEntry";
 import { playGesture, tavernControls } from "./views/tavern";
-import { GESTURE_COOLDOWN_MS, type TableGesture, type TableMove } from "../shared/tavern";
+import type { TableGesture, TableMove } from "../shared/tavern";
+import type { SceneEcho } from "../shared/saloon";
 import { escapeHtml, getTargetPlayerCount, getTimerRemainingMs } from "./viewHelpers";
 import * as views from "./views";
+import { nightActionOpen } from "./views/table";
 import { renderEntry } from "./views/entry";
 import { renderGalleryModal, renderRoleDetailModal, renderRulesModal } from "./views/helpDialogs";
 import { renderDissolveConfirmModal, renderLeaveConfirmModal, renderShareModal, renderSoloModal } from "./views/roomDialogs";
@@ -50,7 +53,7 @@ const REQUEST_ACTIONS: Record<string, string[]> = {
   "player:setReady": ["ready"], "team:propose": ["propose"], "team:withdraw": ["withdraw"],
   "vote:submit": ["vote-yes", "vote-no"], "mission:submit": ["mission-success", "mission-fail"],
   "assassin:choose": ["assassinate", "strike-now"], "room:leave": ["leave-confirm"],
-  "speech:end": ["end-speech"],
+  "speech:end": ["end-speech"], "night:act": ["peek", "bow", "rise", "lower"], "gun:draw": ["draw-gun"],
   "room:restart": ["restart"], "room:dissolve": ["dissolve-confirm"],
 };
 // Prefer one persistent WebSocket. Restricted networks can still use HTTP polling.
@@ -113,6 +116,43 @@ const motion = new TavernMotion(app, pose => {
 let world: import("./three/world").World | undefined;
 let loadingWorld=false;
 let fallbackOnly=false;
+// The night asks each player to look at their own card once; the server only
+// remembers that during the "peek" step, so the flip is kept for the whole phase.
+let localPeekPhaseId="";
+// Likewise the server only counts raised heads until the look starts.
+let localRaisedKey="";
+
+function viewContext() {
+  const state = serverState.publicState;
+  const step = state?.night?.step ?? "";
+  return {
+    ...selectGameViewContext(serverState, uiState, networkState),
+    flat: fallbackOnly,
+    peeked: !!state?.night && localPeekPhaseId === state.phaseId,
+    raised: !!state?.night && localRaisedKey === `${state.phaseId}:${step}`,
+  };
+}
+
+/** One ritual gesture, from the panel buttons or from the 3D world. */
+function sendNightAct(action: "peek" | "bow" | "rise" | "lower"): void {
+  const state = serverState.publicState;
+  const night = state?.night;
+  if (!state || !night || state.phase !== "reveal") return;
+  if (!nightActionOpen(viewContext(), serverState.identity?.playerId ?? "", action)) return;
+  if (!ensureServerConnected()) return;
+  const step = night.step;
+  emitAck("night:act", { ...authPayload(), action }, ack => {
+    if (ack.ok) {
+      // Remember locally what the server forgets as soon as the step moves on.
+      if (action === "peek") localPeekPhaseId = state.phaseId;
+      if (action === "rise") localRaisedKey = `${state.phaseId}:${step}`;
+      render();
+    } else {
+      ackToast(ack);
+    }
+  });
+}
+
 function flatView() {
   fallbackOnly=true;
   world?.dispose();
@@ -126,7 +166,7 @@ function syncWorld() {
   if(!host || !state || !me || fallbackOnly || !networkState.serverConnected) return;
   const stage=app!.querySelector<HTMLElement>(".inn-stage");
   if(world){
-    try { world.bind(host,stage,me,state.players); }
+    try { world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState }); }
     catch(err){ console.warn("3D view unavailable",err); flatView(); }
   } else if(!loadingWorld && stage) {
     const canvas = webglCanvas();
@@ -135,20 +175,39 @@ function syncWorld() {
     void import("./three/world").then(({World})=>{
       if(!app!.querySelector(".inn-world"))return;
       world=new World(motion,flatView,canvas,effects);
+      world.hooks=worldHooks;
       syncWorld();
     }).catch(err=>{console.warn("3D view unavailable",err);flatView();})
       .finally(()=>{loadingWorld=false;});
   }
 }
-function motionSound(id:string,pose:{jump:boolean;dash?:boolean}) {
-  for (const key of ["jump","dash"] as const) {
-    if (!pose[key]) continue;
-    if (world) world.play(id,key);
-    else effects.play(key);
-  }
+// The first-person table and bar talk to the same commands as the flat buttons.
+const worldHooks: import("./three/world").WorldHooks = {
+  act: action => sendNightAct(action),
+  scene: op => {
+    if (!ensureServerConnected()) return;
+    socket.timeout(4000).emit("s", op, (failure: Error | null, ack?: Ack) => {
+      if (failure) { showToast("没够着，再试一次。"); return; }
+      if (ack && !ack.ok) showToast(formatRoleText(ack.error ?? "现在不能这么做。"));
+    });
+  },
+  draw: () => {
+    if (!serverState.privateState?.canDraw || !ensureServerConnected()) return;
+    emitAck("gun:draw", authPayload(), ack => { if (ack.ok) showToast("左轮已经上了膛。"); else ackToast(ack); });
+  },
+  fire: targetId => {
+    if (!ensureServerConnected()) return;
+    emitAck("assassin:choose", { ...authPayload(), targetId }, ackToast);
+  },
+  toast: message => showToast(message),
+};
+socket.on("table:scene", (echo: SceneEcho) => world?.echo(echo));
+function motionSound(id: string, pose: { jump: boolean }) {
+  if (!pose.jump) return;
+  if (world) world.play(id, "jump");
+  else effects.play("jump");
 }
 
-let gestureAvailableAt = 0;
 socket.on("m", (seat: number, packet: WalkPacket) => {
   const playerId = serverState.publicState?.players[seat]?.id;
   if (!playerId) return;
@@ -286,7 +345,7 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
   if (!state.players.some(player => player.id === serverState.identity?.playerId)) { render(); return; }
   const stateChanged = applied.changed;
   const wasRecovering = applied.wasRecovering;
-  if (previousState?.phaseId !== state.phaseId) uiState.mobileView = "table";
+  if (previousState?.phaseId !== state.phaseId) { uiState.mobileView = "table"; localPeekPhaseId = ""; }
 
   // Rejoining a finished game must not replay its victory animation.
   if (!previousState) {
@@ -295,9 +354,9 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
     }
   }
 
-  maybeShowGameResult(state);
   commands.phaseChanged();
-  if (state.recovery || state.phase !== "reveal") document.querySelector(".role-reveal-overlay")?.remove();
+  // The opening night is a ritual on the table itself; only a legacy reveal gets the modal.
+  if (state.recovery || state.phase !== "reveal" || state.night) document.querySelector(".role-reveal-overlay")?.remove();
   if (state.phase !== "assassin") uiState.pendingAssassinTarget = null;
   if (state.phase === "lobby") uiState.lastGameResultKey = "";
   reconcilePendingTeam(state);
@@ -313,8 +372,9 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
     uiState.rulesPlayerCount = getTargetPlayerCount(state);
   }
   if (stateChanged || personalUpdate?.changed) render();
+  maybeShowGameResult(state);
   if ((wasRecovering || (personalUpdate && !personalUpdate.hadRole)) &&
-      !state.recovery && state.phase === "reveal" && serverState.privateState?.role) {
+      !state.recovery && state.phase === "reveal" && !state.night && serverState.privateState?.role) {
     showRoleReveal(serverState.privateState);
   }
 }
@@ -323,7 +383,7 @@ socket.on("player:privateState", (state: PrivatePlayerState) => {
   const { accepted, changed: stateChanged, hadRole } = serverState.applyPrivate(state);
   if (!accepted || !serverState.identity) return;
 
-  if (!hadRole && state.role && serverState.publicState?.phase === "reveal" && !serverState.publicState.recovery) {
+  if (!hadRole && state.role && serverState.publicState?.phase === "reveal" && !serverState.publicState.recovery && !serverState.publicState.night) {
     showRoleReveal(state);
   } else if (stateChanged) {
     render();
@@ -408,6 +468,7 @@ function leaveLocal(message?: string): void {
   document.querySelectorAll(".role-reveal-overlay, .mission-result-overlay, .game-result-overlay").forEach(overlay => overlay.remove());
   clearSession();
   serverState.clear();
+  localPeekPhaseId = "";
   uiState.resetSessionView();
   uiState.lastGameResultKey = "";
   render();
@@ -523,6 +584,7 @@ function renderGame(myId: string): void {
   const lobby = state.phase === "lobby";
   const result = state.phase === "result";
   const me = state.players.find(player => player.id === myId)!;
+  const seated = mustSit(state.phase) || !!state.recovery || result;
   const playing = !result && (state.recovery || !["missionResult", "proposalResult"].includes(state.phase));
   const canWithdraw = !state.recovery && state.leaderId === myId && serverState.privateState?.canWithdraw &&
     (state.phase === "vote" || (state.phase === "mission" && !state.missionSubmitted.length && state.history.at(-1)?.forced));
@@ -570,8 +632,8 @@ function renderGame(myId: string): void {
             ${state.phase === "reveal" ? "" : instantStrike()}
             ${canWithdraw ? `<button class="btn btn-secondary" data-action="withdraw" title="撤回提案并清空本次选票">${icon("restart")}撤销车队</button>` : ""}
           </aside>
-          ${playing ? tavernControls() : ""}
-          ${playing ? '<p class="inn-shortcuts"><kbd>WASD</kbd> 移动　 <kbd>Shift</kbd> 冲刺　 <kbd>空格</kbd> 跳跃　 <kbd>R</kbd> 回座<span class="orbit-hint">　拖动转视角 · 点地面移动</span></p>' : ""}
+          ${playing && !seated ? tavernControls() : ""}
+          ${playing && !seated ? '<p class="inn-shortcuts"><kbd>WASD</kbd> 移动　 <kbd>空格</kbd> 跳跃　 <kbd>R</kbd> 回座<span class="orbit-hint">　拖动转视角 · 点地面移动</span></p>' : ""}
         </section>
         <aside class="inn-book inn-records" data-render-key="records">
           ${lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
@@ -591,6 +653,7 @@ function renderGame(myId: string): void {
     ${uiState.selectedQuestForDetail !== null ? renderQuestDetailModal(uiState.selectedQuestForDetail) : ""}
   `);
 
+  motion.setRules({ seated, free: !seated });
   if (networkState.serverConnected) motion.sync(myId, state.players);
   syncWorld();
   bindGameActions(myId);
@@ -601,11 +664,11 @@ function renderGame(myId: string): void {
 }
 
 function renderRoleConfiguration(state: PublicRoomState): string {
-  return views.renderRoleConfiguration(selectGameViewContext(serverState, uiState, networkState), state);
+  return views.renderRoleConfiguration(viewContext(), state);
 }
 
 function renderQuestTrack(): string {
-  return views.renderQuestTrack(selectGameViewContext(serverState, uiState, networkState));
+  return views.renderQuestTrack(viewContext());
 }
 
 function renderConnectionStatus(): string {
@@ -672,28 +735,28 @@ function formatTimerSeconds(seconds: number): string {
 }
 
 function renderRoundTable(myId: string): string {
-  return views.renderRoundTable(selectGameViewContext(serverState, uiState, networkState), myId, renderTimerBanner());
+  return views.renderRoundTable(viewContext(), myId, renderTimerBanner());
 }
 
 function renderRolePanel(): string {
-  return views.renderRolePanel(selectGameViewContext(serverState, uiState, networkState));
+  return views.renderRolePanel(viewContext());
 }
 
 function renderLobbyRoster(myId: string): string {
-  return views.renderLobbyRoster(selectGameViewContext(serverState, uiState, networkState), myId);
+  return views.renderLobbyRoster(viewContext(), myId);
 }
 
 function renderActionPanel(myId: string): string {
-  return views.renderActionPanel(selectGameViewContext(serverState, uiState, networkState), myId);
+  return views.renderActionPanel(viewContext(), myId);
 }
 
 function renderHistoryPanel(): string {
-  return views.renderHistoryPanel(selectGameViewContext(serverState, uiState, networkState));
+  return views.renderHistoryPanel(viewContext());
 }
 
 
 function renderQuestDetailModal(questIndex: number): string {
-  return views.renderQuestDetailModal(selectGameViewContext(serverState, uiState, networkState), questIndex);
+  return views.renderQuestDetailModal(viewContext(), questIndex);
 }
 
 function bindLandingActions(): void {
@@ -875,19 +938,6 @@ function bindGameActions(myId: string): void {
       render();
     });
   });
-  app!.querySelectorAll<HTMLButtonElement>("[data-gesture]").forEach(button => listen(button, "click", () => {
-    if (!ensureServerConnected() || performance.now() < gestureAvailableAt) return;
-    gestureAvailableAt = performance.now() + GESTURE_COOLDOWN_MS;
-    button.blur();
-    const controls = button.parentElement!;
-    controls.classList.add("cooling");
-    window.setTimeout(() => controls.classList.remove("cooling"), GESTURE_COOLDOWN_MS);
-    const payload = { ...(lean ? {} : authPayload()), gesture: button.dataset.gesture };
-    socket.timeout(3000).emit(lean ? "g" : "player:gesture", payload, (err: Error | null, ack: Ack) => {
-      if (err) showToast("动作没发出去，请重试。");
-      else if (!ack?.ok) ackToast(ack);
-    });
-  }));
   listen(app!.querySelector("[data-action='withdraw']"), "click", () => {
     if (!priv?.canWithdraw || !ensureServerConnected()) return;
     emitAck("team:withdraw", authPayload(), ackToast);
@@ -1022,6 +1072,30 @@ function bindGameActions(myId: string): void {
         showToast(ack.error ?? "结束发言失败", "error");
       }
     });
+  });
+
+  // The opening night: the same four gestures from the panel buttons and from the face-down card.
+  for (const action of ["peek", "bow", "rise", "lower"] as const) {
+    app!.querySelectorAll<HTMLElement>(`[data-action='${action}']`).forEach(element => {
+      const perform = () => {
+        if (action === "peek") world?.revealCard();
+        sendNightAct(action);
+      };
+      listen(element, "click", perform);
+      if (element.getAttribute("role") !== "button") return;
+      listen(element, "keydown", event => {
+        const keyboardEvent = event as KeyboardEvent;
+        if (keyboardEvent.key !== "Enter" && keyboardEvent.key !== " ") return;
+        keyboardEvent.preventDefault();
+        perform();
+      });
+    });
+  }
+
+  listen(app!.querySelector("[data-action='draw-gun']"), "click", () => {
+    if (!serverState.privateState?.canDraw || !ensureServerConnected()) return;
+    if (!window.confirm("左轮掏出来就收不回去：打中梅林，藏锋者立刻获胜；打错人，枪会炸膛。确定现在掏枪吗？")) return;
+    emitAck("gun:draw", authPayload(), ackToast);
   });
 
   app!.querySelectorAll("[data-kick]").forEach((btn) => {
@@ -1308,19 +1382,17 @@ function emitAck(event: string, payload: Record<string, unknown>, callback: (ack
 function disableActionButtons(event: string): void {
   const actions = REQUEST_ACTIONS[event] || [];
   actions.forEach(action => {
-    const btn = app?.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-    if (btn) {
+    app?.querySelectorAll<HTMLButtonElement>(`[data-action="${action}"]`).forEach(btn => {
       btn.disabled = true;
       btn.classList.add("loading");
-    }
+    });
   });
 }
 
 function enableActionButtons(event: string): void {
   const actions = REQUEST_ACTIONS[event] || [];
   actions.forEach(action => {
-    const btn = app?.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-    if (btn) {
+    app?.querySelectorAll<HTMLButtonElement>(`[data-action="${action}"]`).forEach(btn => {
       btn.disabled = false;
       btn.classList.remove("loading");
       if (action === "mission-fail" && !serverState.privateState?.canFailMission) btn.disabled = true;
@@ -1329,12 +1401,15 @@ function enableActionButtons(event: string): void {
       if (action === "propose" && (!serverState.privateState?.canPropose || uiState.pendingTeam.size !== getTeamSizeForDisplay(uiState.pendingQuestIndex))) btn.disabled = true;
       if (action === "assassinate" && (!serverState.privateState?.canAssassinate || !uiState.pendingAssassinTarget)) btn.disabled = true;
       if (action === "end-speech" && (serverState.publicState?.phase !== "speech" || serverState.publicState.timer?.speakerId !== serverState.identity?.playerId)) btn.disabled = true;
+      if (action === "draw-gun" && !serverState.privateState?.canDraw) btn.disabled = true;
+      if ((action === "peek" || action === "bow" || action === "rise" || action === "lower") &&
+          !nightActionOpen(viewContext(), serverState.identity?.playerId ?? "", action)) btn.disabled = true;
       if (action === "start" && serverState.publicState) {
         const me = serverState.publicState.players.find(p => p.id === serverState.identity?.playerId);
         btn.disabled = !networkState.serverConnected || !me?.isHost || serverState.publicState.players.length !== serverState.publicState.targetPlayerCount || serverState.publicState.players.some(p => !p.connected || (!p.isHost && !p.ready));
       }
       if (serverState.identity && !networkState.sessionReady) btn.disabled = true;
-    }
+    });
   });
 }
 
@@ -1515,6 +1590,20 @@ function maybeShowGameResult(state: PublicRoomState): void {
 
   uiState.lastGameResultKey = resultKey;
 
+  // The revolver's shot plays on the 3D table first; the result card waits for the smoke to clear.
+  const hold = world?.resultHoldMs() ?? 0;
+  if (hold > 0) {
+    const phaseId = state.phaseId;
+    window.setTimeout(() => {
+      if (serverState.publicState?.phaseId === phaseId && serverState.publicState.phase === "result") showGameResult(serverState.publicState);
+    }, hold);
+    return;
+  }
+  showGameResult(state);
+}
+
+function showGameResult(state: PublicRoomState): void {
+  if (state.phase !== "result" || !state.winner) return;
   document.querySelector(".game-result-overlay")?.remove();
   const overlay = document.createElement("div");
   const isGoodWin = state.winner === "good";

@@ -118,6 +118,11 @@ export function blushHead(){
     eyes(head,s);
   }
   line(head,0x984c4b,1,[[-.091,-.376,.001],[-.061,-.394,.005],[.01,-.4,.006],[.066,-.387,.005],[.101,-.362,.001]],.007);
+  const laugh=joint(head,0,0,0);
+  laugh.userData.mouth="laugh";
+  laugh.visible=false;
+  dot(laugh,0x77333c,0,-.406,.096,.052,.012);
+  dot(laugh,0xff9990,0,-.431,.065,.021,.016);
   oval(head,0xffdfcb,0,-.282,zAt(0,-.282)-.011,.021,.021,.022);
   hair(head);return head;
 }

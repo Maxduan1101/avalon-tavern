@@ -5,6 +5,7 @@ import type { Animal, Gesture, HeadPose } from "../../shared/tavern";
 import { TABLE } from "../../shared/floorPlan";
 import { cast } from "../animals";
 import { NeckPath } from "./neck";
+import { Actor as HouseActor, costume } from "./actor";
 import { disposeAssets } from "./batch";
 
 export type TablePose = "bow" | "raise" | "card" | "drink" | "gun" | "slump";
@@ -22,6 +23,13 @@ function freeSkeletons(group: T.Object3D) {
 export class OutfitLibrary {
   private cache = new Map<string, Promise<T.Group>>();
   private loader = new GLTFLoader();
+  private spare?: ReturnType<typeof costume>;
+  private disposed = false;
+
+  // A dropped download must not leave an empty chair or a blank preview.
+  fallback() {
+    if (!this.disposed) return new HouseActor(this.spare ??= costume("penguin"),true);
+  }
   constructor(private onError?: () => void) {}
 
   get(name: string) {
@@ -48,6 +56,8 @@ export class OutfitLibrary {
     return this.cache.get(name)!;
   }
   dispose() {
+    this.disposed = true;
+    if (this.spare) disposeAssets(...Object.values(this.spare));
     this.onError = undefined;
     for (const item of this.cache.values()) void item.then(group => {
       freeSkeletons(group);
@@ -79,6 +89,8 @@ export class Actor {
   private taper = .28;
   private disposed = false;
   private pose?: TablePose;
+  private fallback?: HouseActor;
+  private seats = 0;
   private gestureStart = -3000;
   private dice = false;
   private bow = 0;
@@ -95,6 +107,15 @@ export class Actor {
   gripping = 0;
 
   constructor(library: OutfitLibrary, slot: Animal, shadow: boolean) {
+    const replace = () => {
+      if (this.disposed) return;
+      const fallback = library.fallback();
+      if (!fallback) return;
+      this.fallback = fallback;
+      this.root.scale.x = 1;
+      fallback.fitSeat(this.seats);
+      this.root.add(fallback.root);
+    };
     void library.get(cast[slot][0]).then(scene => {
       if (this.disposed) return;
       const model = clone(scene);
@@ -104,6 +125,11 @@ export class Actor {
         if (node instanceof T.Mesh) node.castShadow = shadow;
         if (node instanceof T.Bone) this.bones[node.name] = node;
       });
+      if (!["Torso","Neck","Jaw","ArmL","ArmR","ForearmL","ForearmR","HandL","HandR"].every(key=>this.bones[key])) {
+        freeSkeletons(model);
+        replace();
+        return;
+      }
       this.base.copy(this.bones.Neck.position);
       // Also accept older, less densely sampled outfits from local caches.
       for (let i=1;this.bones["Band"+i];i++) this.bands.push(this.bones["Band"+i]);
@@ -115,20 +141,24 @@ export class Actor {
       }
       this.root.add(model);
       this.model = model;
-    }, () => {});
+    }, replace);
   }
 
   fitSeat(count:number) {
+    this.seats = count;
+    if (this.fallback) return this.fallback.fitSeat(count);
     const width = count>8 ? 1-(count-8)*.05 : 1;
     this.root.scale.set(width,1,1);
   }
   gesture(action: Gesture, now: number) {
+    if (this.fallback) return this.fallback.gesture(action,now);
     this.dice = action === "dice";
     this.gestureStart = now;
   }
   manner(style?: TablePose) { this.pose = style; }
 
   grip(position: T.Vector3) {
+    if (this.fallback) return this.fallback.grip(position);
     if (!this.model) return this.root.localToWorld(position.set(-.43,1.38,.79));
     return this.bones.HandR.localToWorld(position.set(.02,.075,.075));
   }
@@ -139,6 +169,7 @@ export class Actor {
   }
 
   holdGun(position:T.Vector3) {
+    if (this.fallback) return this.fallback.holdGun(position);
     if (!this.model) return this.root.localToWorld(position.set(-.43,1.96,.95));
     return this.bones.HandR.localToWorld(position.set(.022,.073,.186));
   }
@@ -146,6 +177,13 @@ export class Actor {
   animate(now: number, dt: number, idx: number, seated: boolean, yaw: number, speed: number,
           jump: number, interest: number, pose?: HeadPose, local = false) {
     this.root.rotation.y = yaw;
+    if (this.fallback) {
+      this.fallback.manner(this.pose);
+      this.fallback.sip = this.sip;
+      this.fallback.aiming = this.aiming;
+      this.fallback.carrying = this.carrying;
+      return this.fallback.animate(now,dt,idx,seated,0,speed,jump,interest,pose,local);
+    }
     if (!this.model) return;
     const b = this.bones;
     const t = now * .001;
@@ -159,7 +197,7 @@ export class Actor {
     this.interest = lerp(this.interest, interest, k);
     this.bow = lerp(this.bow, this.pose === "bow" ? 1 : this.pose === "card" ? .52 : this.pose === "raise" ? -.23 : 0, k);
 
-    const smooth = local ? 1 : 1 - Math.exp(-dt * 19);
+    const smooth = local || !pose ? 1 : 1 - Math.exp(-dt * 19);
     const offset = new T.Vector3((pose?.x ?? 0)/this.root.scale.x,pose?.y,(pose?.z ?? 0)/this.root.scale.z).multiplyScalar(1/scale);
     this.stretch.lerp(offset,smooth);
     const pitch = (pose?.pitch ?? 0) + this.bow * .93 - .24 * this.sip - .1 * this.interest;
@@ -208,6 +246,7 @@ export class Actor {
 
   dispose() {
     this.disposed = true;
+    this.fallback?.dispose();
     if (this.model) freeSkeletons(this.model);
     this.root.removeFromParent();
   }

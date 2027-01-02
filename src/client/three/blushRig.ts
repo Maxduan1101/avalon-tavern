@@ -96,6 +96,11 @@ export function bindBlush(driver:Driver,key:object){
   const root=joint(rig,"Root"),hips=joint(root,"Hips",0,.793);
   const spine=joint(hips,"Spine",0,.007),upper=joint(spine,"Chest",0,.34);
   const neck=joint(upper,"Neck",0,.25),skull=joint(neck,"Head",0,head.position.y-1.39,head.position.z);
+  // The painted smile stays in the skin. Attach the open mouth to the rendered skull.
+  const mouth=head.children.find(g=>g.userData.mouth==="laugh")!;
+  const lips=mouth.clone();
+  lips.scale.copy(head.scale);
+  skull.add(lips);
   const back=joint(skull,"HairBack",0,-.21,-.42);
   const locks=head.children.filter(g=>g.userData.wiggle).map(g=>{
     const b=joint(skull,g.position.x<0?"Lock_R":"Lock_L");
@@ -143,6 +148,7 @@ export function bindBlush(driver:Driver,key:object){
     skull.position.copy(head.position);
     skull.position.y -= 1.39;
     skull.quaternion.copy(head.quaternion);
+    lips.visible=mouth.visible;
     back.rotation.x=.021*Math.sin(phase)+.067*run+.085*jump;
     back.rotation.z=-head.rotation.z*.32;
     back.rotation.y=-head.rotation.y*.18;

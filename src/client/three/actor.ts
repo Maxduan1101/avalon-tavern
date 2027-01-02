@@ -391,7 +391,7 @@ export class Actor {
     this.gaze.y += ((headPose?.pitch ?? 0)-this.gaze.y)*response;
     this.head.rotation.y += this.gaze.x;
     this.head.rotation.x += this.gaze.y;
-    this.head.scale.y *= 1 + .095*(headPose?.mouth ?? 0);
+    const speaking = (headPose?.mouth ?? 0) > .15;
     const length=stretch.length();
     if (this.extension) this.extension.visible=length>.005;
     if (length>.005) {
@@ -421,7 +421,7 @@ export class Actor {
         const shut=wink ? joint.userData.eye>0 : relaxed || nap>.35 || blink<(this.snowcat ? .122 : .062);
         joint.visible=shut===joint.userData.closed;
       }
-      if(joint.userData.mouth) joint.visible=joint.userData.mouth===(wink || greet>.48 ? "laugh" : "smile");
+      if(joint.userData.mouth) joint.visible=joint.userData.mouth===(speaking || wink || greet>.48 ? "laugh" : "smile");
       if(joint.userData.blink) joint.scale.y=Math.min(1,.05+blink*10);
       if(joint.userData.wiggle) {
         const sign=Math.sign(joint.position.x||1);
@@ -616,6 +616,16 @@ export class Actor {
         paw.rotation.z*=release;
       }
     }
+    // The night pose decays asymptotically. Blend the wave before copying the rig.
+    if (headPose?.wave && !this.carrying && stow < .01) {
+      const {arm,paw,s}=this.limbs[0];
+      const wave=headPose.wave;
+      arm.rotation.x=T.MathUtils.lerp(arm.rotation.x,-.2,wave);
+      arm.rotation.y*=1-wave;
+      arm.rotation.z=T.MathUtils.lerp(arm.rotation.z,s*(2.34+.19*Math.sin(t*15)),wave);
+      paw.rotation.x=T.MathUtils.lerp(paw.rotation.x,-.28,wave);
+      paw.rotation.z=T.MathUtils.lerp(paw.rotation.z,s*.42,wave);
+    }
     const hemLift = this.walk ? .33*(1-sit) : rose ? .205*(1-sit) : 0;
     const hipHeight = penguin ? .445 : .793+hemLift;
     const bounce=this.walk ? -.14*drive-.085*greet : rose ? -.088*drive : drive*step*step*.068;
@@ -673,10 +683,6 @@ export class Actor {
       this.walk.animate(hand,t,dt,idx,run,seated);
     }
     this.tail.visible=!seated;
-    if (headPose?.wave && !this.carrying && !stow) {
-      const {arm}=this.limbs[0];
-      arm.rotation.z=T.MathUtils.lerp(arm.rotation.z,2.62+.19*Math.sin(t*15),headPose.wave);
-    }
     this.tail.position.y=(penguin ? .459 : .862)+hips;
     this.tail.rotation.set(.14*Math.sin(phase*1.85)+.25*jump-.12*impact,
       (.42*Math.sin(phase*1.74)+.38*drive*step)*(1-.81*nap),0);

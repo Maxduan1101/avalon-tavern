@@ -732,11 +732,13 @@ export class World {
   }
 
   private social() {
-    return !!this.state && !this.state.recovery && !this.state.night && headAllowed(this.state.phase);
+    // Keep both voting lamps and mission cards clear, even for poses held before the deal.
+    return !!this.state && !this.state.recovery && !this.state.night && headAllowed(this.state.phase) &&
+      !this.view.dealing && !this.view.mission && !this.view.ballot;
   }
 
   private atChair() {
-    return this.social() && !this.motionRef.roaming && this.view.raisable() && !this.view.dealing && !this.cardOpen && !this.view.peek && !this.placing;
+    return this.social() && !this.motionRef.roaming && this.view.raisable() && !this.cardOpen && !this.view.peek && !this.placing;
   }
 
   private headKey(code:string, source = code) {

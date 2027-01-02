@@ -24,11 +24,11 @@ export function renderShareModal(roomCode: string, links: Array<{ label: string;
         </div>
         <div class="modal-body">
           ${singleTable ? "" : `<div class="share-room-code-card">
-            <div class="share-room-label">房间代码</div>
+            <div class="share-room-label">房间码</div>
             <div class="share-room-code-display">${escapeHtml(roomCode)}</div>
             <button class="btn btn-primary btn-copy-code" data-copy-code="${escapeHtml(roomCode)}">
               <span class="btn-icon">${icon("copy")}</span>
-              <span>复制代码</span>
+              <span>复制房间码</span>
             </button>
           </div>
           <div class="share-divider">
@@ -46,7 +46,8 @@ export function renderShareModal(roomCode: string, links: Array<{ label: string;
           </div>
           <p class="share-hint">${singleTable
             ? links.length ? "打开链接，填入昵称和入场暗号即可入座。局域网联机需连接同一 Wi-Fi，请单独告知朋友暗号。" : "当前仅限本机。要和手机联机，请将电脑 .env 中的 HOST 改为 0.0.0.0，重启后再邀请朋友。"
-            : "局域网联机需连接同一 Wi-Fi。"}</p>
+            : links.length === 1 && links[0].label === "本机链接" ? "当前仅限本机使用。"
+            : "把房间码或链接发给朋友。打开链接后，点「加入」即可入座。"}</p>
         </div>
       </div>
     </div>

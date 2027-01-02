@@ -2,15 +2,18 @@
 
 ## 阿瓦隆酒馆
 
-本项目基于 [Cailishy/avalon](https://github.com/cailishy/avalon) 的单桌版本开发，沿用其 [MIT 代码许可](LICENSE)，保留上游版权声明。下方的授权记录描述上游素材，本仓库仅分发其中一部分。音频文件和原始角色参考图片未收录。
+本项目基于 [Cailishy/avalon](https://github.com/cailishy/avalon) 的单桌版本开发，沿用其 [MIT 代码许可](LICENSE)，保留上游版权声明。下方的授权记录描述上游素材，本仓库仅分发其中一部分。上游音频和原始角色参考图片未收录。
 
 | 本版内容 | 来源与范围 |
 | --- | --- |
-| `public/assets/tavern/heads16.webp` | 由本版的 Three.js 模型渲染。模型实现见 [src/client/three](src/client/three)，图集生成脚本见 [tavern-portraits.mjs](scripts/build/tavern-portraits.mjs)。 |
-| `ice-fumo.png` 和 `twin-miku.png` | CirnoNine9 在 [#1](https://github.com/Maxduan1101/avalon-tavern/pull/1) 和 [#2](https://github.com/Maxduan1101/avalon-tavern/pull/2) 中提交的独立头像。第三方角色权利范围见下文。 |
+| `public/assets/tavern/heads9.webp`、`public/assets/tavern/looks9.webp` | 由本版的 Three.js 模型渲染。模型实现见 [src/client/three](src/client/three)，图集生成脚本见 [tavern-portraits.mjs](scripts/build/tavern-portraits.mjs)。 |
+| [浅绯模型](src/client/three/blush.ts)和[骨骼](src/client/three/blushRig.ts) | 改编自用户提供的 `Avalon-Rose-Rigged.zip`，Copyright (c) 2026 Avalon contributors，沿用 [MIT 许可](LICENSE)。 |
+| `ice-fumo.png` | CirnoNine9 在 [#1](https://github.com/Maxduan1101/avalon-tavern/pull/1) 中提交的独立头像。第三方角色权利范围见下文。 |
 | `public/assets/tavern/` 中的场景、桌面和座椅，`docs/screenshots/` 中的桌面浏览器和手机模拟截图 | 本改版的美术资源与演示截图，未随根目录代码许可单独授权。 |
-| 角色外观 | 部分游戏造型参考用户提供的插图、手绘和照片，包括与《龙珠》、东方 Project、初音未来有关的形象。代码许可仅涵盖可授权的实现，不授予第三方角色设计、名称或商标权。复用、改编或分发前请自行确认权限，必要时替换相关形象并重新生成图集。 |
+| `docs/media/rose.png` | 根据用户提供的半身参考图生成的蔷薇全身设定图。游戏中的蔷薇由 Three.js 建模并渲染。 |
+| 角色外观 | 部分游戏造型参考用户提供的插图、手绘和照片，包括与《龙珠》和东方 Project有关的形象。代码许可仅涵盖可授权的实现，不授予第三方角色设计、名称或商标权。复用、改编或分发前请自行确认权限，必要时替换相关形象并重新生成图集。 |
 | 动作音效 | 由 [tavernSound.ts](src/client/tavernSound.ts) 在浏览器合成。 |
+| `public/assets/host/*.m4a` | 本版 20 条酒保中文配音由 OpenAI Sound 使用同一个虚构男声合成。仓库只包含成品音频，未授予单独的 MIT 素材许可。 |
 
 ## 上游许可范围
 

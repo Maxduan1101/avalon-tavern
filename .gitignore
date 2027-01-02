@@ -12,6 +12,7 @@ npm-debug.log*
 coverage/
 dist-server/
 data/
+leaderboard.seed.json
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal

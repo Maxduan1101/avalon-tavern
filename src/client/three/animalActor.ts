@@ -11,6 +11,10 @@ import { disposeAssets } from "./batch";
 
 export type TablePose = "bow" | "raise" | "card" | "drink" | "gun" | "slump";
 const scale = 1.68;
+// Height above the rotating neck pivot in bind space, before the model's own scale.
+const perch: Record<Animal, number> = {
+  pig: .44, fox: .51, dog: .58, goat: .38, rabbit: .83, shark: .46,
+};
 const across = new T.Vector3(1,0,0);
 const { lerp, clamp } = T.MathUtils;
 
@@ -113,7 +117,7 @@ export class Actor {
   aiming = 0;
   gripping = 0;
 
-  constructor(library: OutfitLibrary, slot: Animal, shadow: boolean) {
+  constructor(library: OutfitLibrary, private readonly slot: Animal, shadow: boolean) {
     // The GLB and its external textures may take several seconds on a shared link.
     // Keep a playable, individually animated seat until the rig is ready.
     this.fallback = library.fallback();
@@ -154,6 +158,13 @@ export class Actor {
     this.fallback?.root.removeFromParent();
     this.fallback?.dispose();
     this.fallback = undefined;
+  }
+
+  trophyPosition(out: T.Vector3) {
+    if (this.fallback) return this.fallback.trophyPosition(out);
+    // This rig has a Neck bone, not a group named after the network avatar.
+    if (!this.model || this.disposed) return;
+    return this.bones.Neck?.localToWorld(out.set(0, perch[this.slot], 0));
   }
 
   fitSeat(count:number) {

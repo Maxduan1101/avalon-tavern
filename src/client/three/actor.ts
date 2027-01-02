@@ -16,6 +16,11 @@ import { herbBasket, mossBody, mossTail } from "./moss";
 import { CostumeNeck } from "./neck";
 import { batch } from "./batch";
 
+// The middle of each hat, between ears, in head-local coordinates.
+const perch: Record<Avatar, number> = {
+  moss: .787, kid: .95, phone: .78, bun: 1.019, ice: .64, penguin: .94, snowcat: .54, rose: .68, blush: .732,
+};
+
 // Half-widths in world units including idle sway and the projecting brim or ears.
 // The narrower costumes fit inside even the smallest seat sector.
 const span: Partial<Record<Avatar, number>> = {
@@ -135,6 +140,11 @@ export class Actor {
   readonly blushRig?:ReturnType<typeof bindBlush>;
   private chest = new T.Group();
   private head:T.Group;
+
+  trophyPosition(out: T.Vector3) {
+    return this.head.localToWorld(out.set(0, perch[this.head.name as Avatar], 0));
+  }
+
   private readonly headHeight:number;
   private readonly headScale:number;
   private readonly plush:boolean;

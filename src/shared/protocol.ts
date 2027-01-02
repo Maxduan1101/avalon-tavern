@@ -1,4 +1,5 @@
-export const PROTOCOL_VERSION = 4;
+// Version 4 clients cannot render the new animal avatar IDs. Reload them on reconnect.
+export const PROTOCOL_VERSION = 5;
 export const COMMAND_TTL_MS = 10 * 60_000;
 export const COMMAND_EVENTS = [
   "room:create", "room:join", "room:addAI", "room:setPlayerCount", "player:setReady", "player:avatar",

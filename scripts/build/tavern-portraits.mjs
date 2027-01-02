@@ -14,11 +14,12 @@ try {
   await page.route("**/render.html", route => route.fulfill({contentType:"text/html",body:"<!DOCTYPE html>"}));
   await page.goto(dev.resolvedUrls.local[0]+"render.html");
   const atlases = await page.evaluate(async () => {
-    const { AVATARS }=await import("/src/shared/tavern.ts");
+    // The 3×3 wardrobe atlases only contain built-in rigs. Optional outfits ship their own portraits.
+    const { HOUSE_AVATARS }=await import("/src/shared/tavern.ts");
     const { Actor,costume }=await import("/src/client/three/actor.ts");
     const T=await import("/node_modules/three/build/three.module.js");
     const gpu=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
-    const columns = 3, rows = Math.ceil(AVATARS.length/columns);
+    const columns = 3, rows = Math.ceil(HOUSE_AVATARS.length/columns);
     gpu.setClearColor(0,0);
     const scene=new T.Scene();
     // A broad key, soft shadows and a cool rim keep the embroidery visible
@@ -122,7 +123,7 @@ try {
       page.geometry.dispose();
       finish.dispose();
     }
-    const cast = AVATARS.map(avatar => new Actor(costume(avatar)));
+    const cast = HOUSE_AVATARS.map(avatar => new Actor(costume(avatar)));
     function render(width, height, full) {
       // Supersample each cell separately to avoid sampling the neighbouring hat
       // or requiring a large WebGL framebuffer on the build host.
@@ -133,8 +134,8 @@ try {
       const context=atlas.getContext("2d");
       context.imageSmoothingQuality="high";
       cast.forEach((actor,i)=>{
-        const [extent,centre,body,turn]=framing[AVATARS[i]];
-        const walk = AVATARS[i] === "bun";
+        const [extent,centre,body,turn]=framing[HOUSE_AVATARS[i]];
+        const walk = HOUSE_AVATARS[i] === "bun";
         const y=full ? body-(walk ? .144 : .096) : centre;
         const h=full ? body : extent, w=h*width/height;
         const cam=new T.OrthographicCamera(-w,w,h,-h,.1,16);

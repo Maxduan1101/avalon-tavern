@@ -26,7 +26,7 @@ import { TavernSound } from "./tavernSound";
 import { TavernMotion } from "./tavernMotion";
 import { bindAvatarPicker, saveAvatar, savedAvatar, tavernFoyer, wardrobe, webglCanvas } from "./tavernEntry";
 import { playGesture, tavernControls } from "./views/tavern";
-import { avatarForSeat, type TableGesture, type TableMove } from "../shared/tavern";
+import { avatarForSeat, type HeadEvent, type TableGesture, type TableMove } from "../shared/tavern";
 import type { SceneEcho } from "../shared/saloon";
 import { escapeHtml, getTargetPlayerCount, getTimerRemainingMs } from "./viewHelpers";
 import * as views from "./views";
@@ -211,6 +211,7 @@ function finishPeek() {
   render();
 }
 const worldHooks: import("./three/world").WorldHooks = {
+  head: pose => { if (socket.connected) socket.volatile.emit("h", pose); },
   act: action => sendNightAct(action),
   reading: open => {
     if (readingCard === open) return;
@@ -258,6 +259,7 @@ socket.on("table:move", (pose: TableMove) => {
   motion.receive(pose);
   motionSound(pose.playerId,pose);
 });
+socket.on("table:head", (event: HeadEvent) => world?.head(event));
 socket.on("table:gesture", (event: TableGesture) => {
   playGesture(app, event);
   world?.gesture(event);
@@ -993,6 +995,7 @@ function bindLandingActions(): void {
 
 function bindGameActions(myId: string): void {
   bindDisplay(app!, renderEvents.signal, privateTable ? effects : undefined);
+  listen(app!.querySelector("[data-stand]"),"click",()=>motion.stand());
   const priv = serverState.privateState;
   app!.querySelectorAll<HTMLButtonElement>(".room-tabs [data-view]").forEach(button => listen(button, "click", () => {
     const view = button.dataset.view;

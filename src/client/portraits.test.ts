@@ -24,6 +24,9 @@ describe("Portrait atlas mapping", () => {
     expect(seatPortraitMarkup(0, "", "ice")).toContain("fumo-art");
     expect(seatPortraitMarkup(0, "", "penguin")).not.toContain("fumo-art");
     expect(seatPortraitMarkup(9)).toContain("--portrait-x:0%;--portrait-y:0%");
+    expect(seatPortraitMarkup(0,"","pig")).toContain("/assets/animals/pig.png");
+    expect(seatPortraitMarkup(3,"","goat")).toContain("/assets/animals/bull.png");
+    expect(seatPortraitMarkup(8,"","shark")).toContain("/assets/animals/rhino.png");
     expect(seatPortraitMarkup(0, "", "penguin")).toContain("--portrait-x:100%;--portrait-y:50%");
     expect(seatPortraitMarkup(0, "", "snowcat")).toContain("--portrait-x:0%;--portrait-y:100%");
     expect(seatPortraitMarkup(0, "", "rose")).toContain("--portrait-x:50%;--portrait-y:100%");

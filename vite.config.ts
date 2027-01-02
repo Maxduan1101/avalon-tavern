@@ -1,3 +1,4 @@
+import { hasAnimalPack } from "./src/server/animalPack";
 import {fileURLToPath} from "node:url";
 import { defineConfig } from "vite";
 
@@ -11,6 +12,8 @@ const dropWoffFallbacks = {
   },
 };
 
+// A source checkout does not include the optional model and texture bundle.
+process.env.VITE_ANIMAL_PACK = hasAnimalPack(fileURLToPath(new URL("./public", import.meta.url))) ? "1" : "0";
 process.env.VITE_PRIVATE_TABLE = "1";
 export default defineConfig({
   plugins: process.env.VITE_PRIVATE_TABLE==="1"?[{name:"private-quiet-table",enforce:"pre",resolveId(source,importer){ if(importer?.replaceAll("\\","/").endsWith("/src/client/main.ts")&&["./voice","./audio","./audioControls"].includes(source))return fileURLToPath(new URL("./src/client/quietTable.ts",import.meta.url)); }}]:[],

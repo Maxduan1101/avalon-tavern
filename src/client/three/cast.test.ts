@@ -1,6 +1,6 @@
 import * as T from "three";
 import { describe, expect, it } from "vitest";
-import { AVATARS } from "../../shared/tavern";
+import { HOUSE_AVATARS as AVATARS } from "../../shared/tavern";
 import { ROOM, TABLE } from "../../shared/floorPlan";
 import { Actor, costume } from "./actor";
 import { zAt as blushFaceDepth } from "./blush";
@@ -15,6 +15,35 @@ function expression(head: T.Object3D) {
 }
 
 describe("Tavern costumes", () => {
+  it.each(AVATARS)("lets %s lean across the table without shifting the chair or a second copy", id => {
+    const outfit = costume(id);
+    const first = new Actor(outfit,true), other = new Actor(outfit,true);
+    const neutral = () => other.root.getObjectByName(id)!.getWorldPosition(new T.Vector3());
+    const current = () => first.root.getObjectByName(id)!.getWorldPosition(new T.Vector3());
+    const pose = { x:.36, y:.22, z:3.7, yaw:.4, pitch:.17, wave:0, mouth:.5 };
+    const delta = new T.Vector3(pose.x,pose.y,pose.z);
+    for (let i=0;i<4;i++) {
+      other.animate(1000,1/60,1,true,0,0,0,0);
+      first.animate(1000,1/60,1,true,0,0,0,0,pose,true);
+      expect(current().sub(neutral()).distanceTo(delta)).toBeLessThan(.002);
+      expect(first.root.position.length()).toBe(0);
+      const neck = first.root.getObjectByName("CollarToChin") as T.Mesh;
+      expect(neck.visible && neck.parent?.visible).toBe(true);
+      expect(other.root.getObjectByName("CollarToChin")).toBeUndefined();
+      if (id==="blush") {
+        // The pose driver is hidden. Check the actual rendered skull too.
+        const skull = first.blushRig!.skeleton.getBoneByName("Head")!;
+        expect(skull.getWorldPosition(new T.Vector3()).distanceTo(current())).toBeLessThan(.001);
+      }
+    }
+    first.animate(1100,1/60,1,true,0,0,0,0);
+    other.animate(1100,1/60,1,true,0,0,0,0);
+    expect(current().distanceTo(neutral())).toBeLessThan(.002);
+    expect(first.root.getObjectByName("CollarToChin")!.visible).toBe(false);
+    first.dispose();
+    other.dispose();
+  });
+
   it.each(cast)("retains finite painted surfaces and independent animated parts for %s", id => {
     const model = costume(id);
     for (const part of Object.values(model)) part.traverse(node => {

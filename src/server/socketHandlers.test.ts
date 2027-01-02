@@ -284,7 +284,7 @@ describe("Lean socket protocol", () => {
     expect(frames).toEqual([snapshot(auth)]);
     const peer = authFrom(await emitAck(guest, "room:join", { roomCode: auth.roomCode, name: "Guest", avatar: "pig" }));
     expect(guestFrames).toEqual([snapshot(peer)]);
-    expect(guestFrames[0]).toMatchObject({ room: { players: [{ avatar: "ice" }, { avatar: "moss" }] } });
+    expect(guestFrames[0]).toMatchObject({ room: { players: [{ avatar: "ice" }, { avatar: "pig" }] } });
     expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "twin" })).toEqual({ ok: true });
     expect(await emitAck(guest, "player:setReady", { ...peer, ready: true })).toEqual({ ok: true });
     const expected = snapshot(auth);
@@ -395,7 +395,7 @@ describe("Socket lobby state synchronization", () => {
     expect(await client.timeout(1000).emitWithAck("room:create", { name: "Legacy" })).toMatchObject({ ok: false, code: "PROTOCOL_MISMATCH" });
     expect(runtime.rooms.roomCodes()).toEqual([]);
     const time = await client.timeout(1000).emitWithAck("clock:sync", {});
-    expect(time).toMatchObject({ ok: true, protocolVersion: 4 });
+    expect(time).toMatchObject({ ok: true, protocolVersion: 5 });
     expect(time.serverSentAt).toBeGreaterThanOrEqual(time.serverReceivedAt);
   });
 

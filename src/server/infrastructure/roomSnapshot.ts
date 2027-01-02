@@ -6,10 +6,11 @@ import { houseSchema } from "../../shared/houseRules";
 import { NIGHT_STEPS } from "../../shared/night";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import type { RoomInternal, RoomTimerInternal } from "../roomTypes";
+import { MAX_AWAY_RECORDS, type RoomInternal, type RoomTimerInternal } from "../roomTypes";
 
 const id = z.string().regex(/^p_[a-f0-9]{24}$/);
 const stamp = z.number().int().nonnegative();
+const tally = z.strictObject({ wins: stamp, losses: stamp });
 const role = z.enum(["merlin", "percival", "servant", "assassin", "morgana", "mordred", "oberon", "minion"]);
 const timer = z.strictObject({
   kind: z.enum(["reveal", "team", "vote", "proposalResult", "mission", "missionResult", "speech", "assassin"]),
@@ -41,10 +42,11 @@ export const roomSnapshotSchema = z.strictObject({
   version: z.literal(2), phaseId: z.string().regex(/^phase_[a-f0-9]{32}$/), revision: z.number().int().nonnegative().default(0), instanceId: z.string().regex(/^[a-f0-9]{32}$/).optional(), code: z.string().regex(/^[A-F0-9]{5,8}$/), hostId: z.union([id,z.literal("")]),
   phase: z.enum(["lobby", "reveal", "team", "vote", "proposalResult", "mission", "missionResult", "speech", "assassin", "result"]),
   targetPlayerCount: z.number().int().min(5).max(10),
+  awayRecords: z.array(z.strictObject({ name: z.string().min(1).max(16), record: tally })).max(MAX_AWAY_RECORDS).optional(),
   players: z.array(z.strictObject({
     id, sessionToken: z.string().regex(/^s_[a-f0-9]{24}$/), name: z.string().min(1).max(16),
     avatar: z.preprocess(normalizeAvatar, z.enum(AVATARS)).optional(),
-    record: z.strictObject({ wins: stamp, losses: stamp }).optional(),
+    record: tally.optional(),
     lobbyOfflineSince: stamp.nullable().optional(),
     isHost: z.boolean(), isAI: z.boolean(), connected: z.boolean(), ready: z.boolean(), position: z.number().int().min(0).max(9),
     role: role.nullable(), servantVariant: z.enum(["male", "female"]).nullable(),
@@ -131,6 +133,7 @@ export function snapshotRoom(room: RoomInternal, origin: string | null): RoomSna
     ...(room.winnerDetails?{winnerDetails:{...room.winnerDetails}}:{}),
     ...(room.victoryCredited ? { victoryCredited: true } : {}),
     version: 2, phaseId: room.phaseId, revision: room.revision, instanceId: room.instanceId ?? room.phaseId.slice("phase_".length), code: room.code, hostId: room.hostId, phase: room.phase, targetPlayerCount: room.targetPlayerCount,
+    ...(room.awayRecords?.length ? { awayRecords: structuredClone(room.awayRecords) } : {}),
     players: structuredClone(room.players), leaderIndex: room.leaderIndex, questIndex: room.questIndex,
     rejectCount: room.rejectCount, score: { ...room.score }, proposal: [...room.proposal], votes: [...room.votes],
     missionVotes: [...room.missionVotes], history: structuredClone(room.history), winner: room.winner, winnerReason: room.winnerReason,

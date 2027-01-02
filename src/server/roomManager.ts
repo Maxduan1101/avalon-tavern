@@ -19,7 +19,7 @@ import {
   type WinnerDetails,
 } from "../shared/game";
 import { TABLE_CODE, profile, profileSchema, force, type TableProfile } from "../shared/tableProfile";
-import { AVATARS, DEFAULT_AVATAR, type Avatar } from "../shared/tavern";
+import { AVATARS, HOUSE_AVATARS, DEFAULT_AVATAR, avatarForSeat, isAnimal, type Avatar } from "../shared/tavern";
 import { missionResultDuration } from "../shared/dealClock";
 import { GameError } from "../shared/errors";
 import { clearRoomAI, scheduleRoomAI } from "./roomAI";
@@ -30,7 +30,7 @@ import { NightEngine } from "./nightEngine";
 import { RoomSaloon, seatPoint } from "./saloon";
 import type { SceneEcho, SceneOp } from "../shared/saloon";
 import { roomFromSnapshot, type RoomSnapshot, type SavedTimer } from "./infrastructure/roomSnapshot";
-import type { PlayerInternal, RoomInternal, RoomTimerInternal } from "./roomTypes";
+import { MAX_AWAY_RECORDS, type PlayerInternal, type RoomInternal, type RoomTimerInternal } from "./roomTypes";
 import { privatePlayerState, publicRoomState } from "./roomViews";
 import { assassinationOpen, canWithdrawProposal, evaluateMission, evaluateProposalVote, forcedProposalHistory, type ProposalVoteDecision } from "./domain/roomRules";
 import type { JoinResult, RemovedPlayer, SessionSyncResult } from "./domain/roomContracts";
@@ -63,6 +63,7 @@ export interface RoomLimits {
   privateTable?: boolean;
   /** Give each private tavern its own invitation code instead of sharing the fixed table. */
   tavernRooms?: boolean;
+  animalPack?: boolean;
   maxRooms?: number;
   offlineTtlMs?: number;
   resultTtlMs?: number;
@@ -257,13 +258,20 @@ export class RoomManager {
     if (room.phase !== "lobby") throw new Error("游戏已经开始，不能加入。");
     if (room.players.length >= (room.tableRules?10:room.targetPlayerCount)) throw new Error("房间人数已满。");
     const safeName = this.normalizePlayerName(name);
-    if (room.players.some((player) => player.name.toLocaleLowerCase() === safeName.toLocaleLowerCase())) {
+    const nameKey = safeName.toLocaleLowerCase();
+    if (room.players.some((player) => player.name.toLocaleLowerCase() === nameKey)) {
       throw new Error("房间内已有同名玩家。");
     }
 
     if (room.tableRules && room.players.length >= room.targetPlayerCount) {this.resizeTable(room, room.targetPlayerCount + 1);room.players.forEach(p=>p.ready=p.isAI);}
     const firstInVacant=!!room.tableRules&&!room.players.length;
     const player = this.createPlayer(safeName, firstInVacant, false, room.players.length, avatar);
+    // A nickname can restore a score, never an old session, role or privilege.
+    const scores = room.awayRecords;
+    if (scores) {
+      const i = scores.findIndex(entry => entry.name.toLocaleLowerCase() === nameKey);
+      if (i >= 0) player.record = scores.splice(i, 1)[0].record;
+    }
     if(firstInVacant)room.hostId=player.id;
     room.players.push(player);
     room.idleSince = null;
@@ -279,15 +287,22 @@ export class RoomManager {
     if (room.players.length + count > room.targetPlayerCount) throw new Error("空座不足。");
 
     const names = new Set(room.players.map((player) => player.name.toLocaleLowerCase()));
+    const roster: readonly Avatar[] = this.limits.animalPack ? AVATARS : HOUSE_AVATARS;
+    // A restored room may still contain animal IDs when this server has no optional art.
+    // Count the same fallback outfits the clients show, without rewriting saved choices.
+    const visible = room.players.map(({ avatar, position }) =>
+      !avatar || (!this.limits.animalPack && isAnimal(avatar)) ? avatarForSeat(position) : avatar);
+    const usage = roster.map(id => visible.filter(avatar => avatar === id).length);
     for (let i = 0; i < count; i += 1) {
       const availableNames = AI_NAMES.filter(name => !names.has(name.toLocaleLowerCase()));
       const name = availableNames[crypto.randomInt(availableNames.length)];
       names.add(name);
       // Prefer unused outfits, then distribute repeats evenly at larger tables.
-      const usage = AVATARS.map(id => room.players.filter(player => player.avatar === id).length);
       const least = Math.min(...usage);
-      const outfits = AVATARS.filter((_, index) => usage[index] === least);
-      const aiPlayer = this.createPlayer(name, false, true, room.players.length, outfits[crypto.randomInt(outfits.length)]);
+      const outfits = roster.filter((_, index) => usage[index] === least);
+      const outfit = outfits[crypto.randomInt(outfits.length)];
+      usage[roster.indexOf(outfit)]++;
+      const aiPlayer = this.createPlayer(name, false, true, room.players.length, outfit);
       room.players.push(aiPlayer);
       this.playerToRoom.set(aiPlayer.id, room.code);
     }
@@ -538,9 +553,7 @@ export class RoomManager {
 
     const index = room.players.findIndex((player) => player.id === targetId);
     if (index < 0) throw new Error("玩家不存在。");
-    const [removed] = room.players.splice(index, 1);
-    this.playerToRoom.delete(removed.id);
-    room.saloon?.drop(removed.id);
+    const removed = this.releaseLobbySeat(room, index);
     room.players.forEach((player, position) => {
       player.position = position;
     });
@@ -881,12 +894,22 @@ export class RoomManager {
     return expired.length>0;
   }
 
+  private releaseLobbySeat(room: RoomInternal, index: number): PlayerInternal {
+    const [player] = room.players.splice(index, 1);
+    if (!player.isAI && player.record) {
+      const scores = room.awayRecords ??= [];
+      if (scores.length >= MAX_AWAY_RECORDS) scores.shift();
+      scores.push({ name: player.name, record: { ...player.record } });
+    }
+    this.playerToRoom.delete(player.id);
+    room.saloon?.drop(player.id);
+    return player;
+  }
+
   private removeLobbyPlayer(room: RoomInternal, playerId: string, automatic=false): string | null {
     const index = room.players.findIndex((candidate) => candidate.id === playerId);
     if (index < 0) return room.code;
-    room.players.splice(index, 1);
-    this.playerToRoom.delete(playerId);
-    room.saloon?.drop(playerId);
+    this.releaseLobbySeat(room, index);
 
     // AI seats cannot host, so a lobby without any human player is closed.
     if (!room.players.some((candidate) => !candidate.isAI)) {

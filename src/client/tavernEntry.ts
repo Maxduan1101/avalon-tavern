@@ -1,4 +1,5 @@
-import { AVATARS, DEFAULT_AVATAR, normalizeAvatar, type Avatar } from "../shared/tavern";
+import { cast, outfits as AVATARS, visibleOutfit } from "./animals";
+import { DEFAULT_AVATAR, normalizeAvatar, type Avatar } from "../shared/tavern";
 import { display } from "./display";
 import { displayButton } from "./displayControls";
 import { icon } from "./icons";
@@ -7,6 +8,7 @@ import { escapeHtml } from "./viewHelpers";
 
 const AVATAR_KEY = "avalon-tavern-avatar";
 const names: Record<Avatar, string> = {
+  pig: cast.pig[1], fox: cast.fox[1], dog: cast.dog[1], goat: cast.goat[1], rabbit: cast.rabbit[1], shark: cast.shark[1],
   moss: "薄荷黑猫", kid: "小悟空", phone: "白衫少年", bun: "团子和橘子",
   ice: "琪露诺 Fumo", penguin: "雪团企鹅", snowcat: "奶盖白猫", rose: "蔷薇", blush: "浅绯",
 };
@@ -15,7 +17,7 @@ export function savedAvatar(): Avatar {
   const stored = localStorage.getItem(AVATAR_KEY);
   const choice = normalizeAvatar(stored);
   if (choice && choice !== stored) saveAvatar(choice);
-  return choice ?? DEFAULT_AVATAR;
+  return visibleOutfit(choice ?? DEFAULT_AVATAR);
 }
 
 export function saveAvatar(avatar: Avatar) {
@@ -23,6 +25,7 @@ export function saveAvatar(avatar: Avatar) {
 }
 
 export function avatarPicker(active: Avatar): string {
+  active = visibleOutfit(active);
   return `<div class="guise" role="group" aria-label="选择造型">
     <div class="guise-title"><span>选择造型</span><strong data-avatar-name>${names[active]}</strong></div>
     <div class="guise-grid">${AVATARS.map((avatar, i) =>
@@ -34,6 +37,7 @@ export function avatarPicker(active: Avatar): string {
 
 /** Browse locally. Only choosing a thumbnail or wearing the preview changes the seat. */
 export function wardrobe(active: Avatar) {
+  active = visibleOutfit(active);
   return `<div class="modal-overlay" data-action="close-modal">
     <section class="modal-content inn-wardrobe" data-modal-panel aria-label="换个造型">
       <div class="modal-header"><h2>换个造型</h2><button class="modal-close" data-action="close-modal" aria-label="关闭">${icon("close")}</button></div>
@@ -63,7 +67,8 @@ function bindFolio(folio: HTMLElement, buttons: NodeListOf<HTMLButtonElement>, s
     index = (i+buttons.length)%buttons.length;
     const avatar = AVATARS[index];
     const sprite = buttons[index].querySelector<HTMLElement>(".inn-art")!;
-    for (const axis of ["--portrait-x","--portrait-y"]) {
+    print.classList.toggle("animal-art",sprite.classList.contains("animal-art"));
+    for (const axis of ["--animal","--portrait-x","--portrait-y"]) {
       print.style.setProperty(axis,sprite.style.getPropertyValue(axis));
     }
     folio.dataset.look = avatar;
@@ -134,8 +139,9 @@ export function bindAvatarPicker(root: ParentNode, signal?: AbortSignal, change:
   function syncPortrait() {
     if (!hero || hero.dataset.preview !== "pending") return;
     const sprite = root.querySelector<HTMLElement>("[data-avatar][aria-pressed=true] .inn-art");
+    hero.classList.toggle("animal-art", !!sprite?.classList.contains("animal-art"));
     hero.classList.toggle("fumo-art", !!sprite?.classList.contains("fumo-art"));
-    if (sprite) for (const prop of ["--portrait-x", "--portrait-y"]) {
+    if (sprite) for (const prop of ["--animal","--portrait-x", "--portrait-y"]) {
       hero.style.setProperty(prop, sprite.style.getPropertyValue(prop));
     }
   }

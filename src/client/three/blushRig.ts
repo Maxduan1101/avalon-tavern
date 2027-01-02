@@ -96,6 +96,11 @@ export function bindBlush(driver:Driver,key:object){
   const root=joint(rig,"Root"),hips=joint(root,"Hips",0,.793);
   const spine=joint(hips,"Spine",0,.007),upper=joint(spine,"Chest",0,.34);
   const neck=joint(upper,"Neck",0,.25),skull=joint(neck,"Head",0,head.position.y-1.39,head.position.z);
+  // The painted smile stays in the skin. Attach the open mouth to the rendered skull.
+  const mouth=head.children.find(g=>g.userData.mouth==="laugh")!;
+  const lips=mouth.clone();
+  lips.scale.copy(head.scale);
+  skull.add(lips);
   const back=joint(skull,"HairBack",0,-.21,-.42);
   const locks=head.children.filter(g=>g.userData.wiggle).map(g=>{
     const b=joint(skull,g.position.x<0?"Lock_R":"Lock_L");
@@ -128,6 +133,8 @@ export function bindBlush(driver:Driver,key:object){
     mesh.name=p.name;mesh.castShadow=mesh.receiveShadow=true;
     mesh.bind(skeleton,new T.Matrix4());
     mesh.boundingSphere=new T.Sphere(new T.Vector3(0,1.25,0),3.6);
+    // A head can be visible across the table even when its seat is offscreen.
+    if (p.name !== "Pleats") mesh.frustumCulled=false;
     if(p.name==="Lashes")mesh.morphTargetDictionary={Blink:0};
     if(p.name==="Pleats")mesh.morphTargetDictionary={Fold_R:0,Fold_L:1};
     rig.add(mesh);
@@ -138,7 +145,10 @@ export function bindBlush(driver:Driver,key:object){
     hips.position.y=limbs[0].leg.position.y;
     spine.position.copy(waist).applyQuaternion(chest.quaternion).add(chest.position).sub(hips.position);
     spine.quaternion.copy(chest.quaternion);
+    skull.position.copy(head.position);
+    skull.position.y -= 1.39;
     skull.quaternion.copy(head.quaternion);
+    lips.visible=mouth.visible;
     back.rotation.x=.021*Math.sin(phase)+.067*run+.085*jump;
     back.rotation.z=-head.rotation.z*.32;
     back.rotation.y=-head.rotation.y*.18;

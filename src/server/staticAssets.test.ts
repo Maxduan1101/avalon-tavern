@@ -59,7 +59,7 @@ function read(path = url, headers: Record<string, string> = {}, method = "GET") 
 
 describe("precompressed production assets", () => {
   it("only generates useful variants of public text files", async () => {
-    const paths = await readdir(join(dir, "assets"), { recursive: true });
+    const paths = (await readdir(join(dir, "assets"), { recursive: true })).map(p => p.replaceAll("\\", "/"));
     expect(paths.filter(p => /\.(?:gz|br)$/.test(p)).sort())
       .toEqual(files.flatMap(p => [p + ".br", p + ".gz"]).sort());
     for (const file of ["crew.webp", "font.woff2", "notice.txt", "tiny.js"]) {

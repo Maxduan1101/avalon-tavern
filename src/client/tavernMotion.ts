@@ -96,6 +96,7 @@ export interface MotionRules {
 
 export class TavernMotion {
   private self = "";
+  private walking = false;
   private stage: HTMLElement | null = null;
   private layer: HTMLElement | null = null;
   private players = new Map<string, PlayerPublic>();
@@ -164,7 +165,9 @@ export class TavernMotion {
       if (this.stick) this.stick.tapUntil = 0;
       const button = this.control(event.target);
       if (button) {
-        if (!this.canMove()) return;
+        // Sitting hides the walking controls. Keep the layout stable until the
+        // tap's click, or a touch browser can retarget it to the Ready button.
+        if (button.dataset.move === "sit" || !this.canMove()) return;
         event.preventDefault();
         this.press(String(event.pointerId), button.dataset.move!);
         return;
@@ -198,7 +201,7 @@ export class TavernMotion {
     }
     window.addEventListener("click", event => {
       const action = this.control(event.target)?.dataset.move;
-      if (event.detail !== 0 || !action || !this.canMove()) return;
+      if (!action || (action !== "sit" && event.detail !== 0) || !this.canMove()) return;
       this.press("click", action);
       this.release("click");
     });
@@ -286,15 +289,33 @@ export class TavernMotion {
       !document.hidden && !document.querySelector(overlay);
   }
 
-  private canMove(): boolean {
+  private canStand(): boolean {
     return !this.rules.seated && this.rules.free &&
       this.view?.mode !== "aim" && this.view?.mode !== "mix" && this.available();
+  }
+
+  private canMove(): boolean {
+    return this.walking && this.canStand();
+  }
+
+  /** No visual, keyboard, floor or stick event may implicitly leave the chair. */
+  enableWalking() {
+    if (!this.canStand()) return false;
+    this.walking = true;
+    return true;
+  }
+
+  stand() {
+    if (!this.enableWalking()) return;
+    if (this.world?.live) this.startSim();
+    else { this.standFlat(this.motion(this.self)); this.publish(false); }
   }
 
   /** Fed by the game view whenever the server state or phase changes. */
   setRules(rules: MotionRules): void {
     this.rules = rules;
     if (rules.seated || !rules.free) {
+      this.walking=false;
       // The authoritative phase change also seats remote players. Do not
       // answer a server correction with another movement packet.
       if (this.roaming || this.stick || this.pressed.size) this.sit(false);
@@ -363,6 +384,7 @@ export class TavernMotion {
 
   reset(): void {
     this.briskUntil=0;
+    this.walking=false;
     this.stop(false);
     if (this.remoteFrame) window.cancelAnimationFrame(this.remoteFrame);
     this.remoteFrame = 0;
@@ -456,12 +478,13 @@ export class TavernMotion {
   }
 
   sit(send = true): void {
+    this.walking=false;
     const wasRoaming = this.roaming;
     this.stop(false);
     this.sim = undefined;
     this.lastPublished = undefined;
     const motion = this.motions.get(this.self);
-    if (!motion) return;
+    if (!motion) { this.markRoaming(false); return; }
     motion.position = motion.plan = undefined;
     motion.jumpAt = undefined;
     motion.moving = false;
@@ -591,7 +614,7 @@ export class TavernMotion {
 
   // ---------------------------------------------------------------- flat fallback
 
-  private stand(motion: Motion) {
+  private standFlat(motion: Motion) {
     const stage = this.stage!.getBoundingClientRect();
     const body = this.bodies.get(this.self)!;
     const pawn = motion.pawn ??= this.mount(this.players.get(this.self)!, body);
@@ -610,7 +633,7 @@ export class TavernMotion {
 
   private start() {
     if (this.frame || !this.available() || this.rules.seated) return;
-    this.stand(this.motion(this.self));
+    this.standFlat(this.motion(this.self));
     this.tick(performance.now());
   }
 
@@ -736,7 +759,7 @@ export class TavernMotion {
 
   private markRoaming(active: boolean): void {
     if (!this.stage) return;
-    for (const el of [this.stage, this.root.querySelector("[data-move=sit]")]) {
+    for (const el of [this.stage, this.root.querySelector("[data-move=sit]"), this.root.querySelector(".inn-controls")]) {
       if (active) el?.setAttribute("data-roaming", "true");
       else el?.removeAttribute("data-roaming");
     }

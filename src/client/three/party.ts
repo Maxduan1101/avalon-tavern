@@ -1,7 +1,8 @@
 import * as T from "three";
 import { TABLE } from "../../shared/floorPlan";
 import { getTeamSize, type PublicRoomState } from "../../shared/game";
-import { AVATARS, avatarForSeat } from "../../shared/tavern";
+import { animalArt, visibleOutfit } from "../animals";
+import { isAnimal, AVATARS } from "../../shared/tavern";
 
 const tau = Math.PI * 2;
 const capacity = 10;
@@ -25,7 +26,7 @@ export function partyLayout(state: PublicRoomState, me: string, selected: readon
     const angle = (i-seat)*tau/n;
     const target = slot ? slot.clone().setY(.028) : at(angle-(i===captain ? .132 : 0),seatRadius,0);
     const selectable = mine && (!!slot || team.length < size) && (!!state.tableRules || connected);
-    return { id, target, selectable, art: AVATARS.indexOf(avatar ?? avatarForSeat(position)) };
+    return { id, target, selectable, art: AVATARS.indexOf(visibleOutfit(avatar,position)) };
   });
   return {slots, pieces, yaw: Math.PI-seat*tau/n};
 }
@@ -67,7 +68,7 @@ function socket() {
 }
 
 // Bake a numbered cameo for each occupied chair. Duplicate costumes stay distinguishable.
-// A single image and a single atlas cover the entire party, even for ten players.
+// A single dynamic atlas and one instanced draw cover the entire party, even for ten players.
 function cameos(cells: number[]) {
   const canvas = document.createElement("canvas");
   canvas.width=5*192; canvas.height=2*224;
@@ -75,11 +76,15 @@ function cameos(cells: number[]) {
   map.colorSpace=T.SRGBColorSpace;
   const ctx=canvas.getContext("2d")!;
   const heads=new Image();
+  const animals=new Map<number,HTMLImageElement>();
   function draw() {
     ctx.clearRect(0,0,canvas.width,canvas.height);
     cells.forEach((cell,i)=>{
       const x=i%5*192, y=Math.floor(i/5)*224;
-      if (heads.complete && heads.naturalWidth) {
+      const animal=animals.get(cell);
+      if (animal) {
+        if (animal.complete && animal.naturalWidth) ctx.drawImage(animal,x+5,y+4,182,182);
+      } else if (heads.complete && heads.naturalWidth) {
         const w=heads.naturalWidth/3;
         ctx.drawImage(heads,cell%3*w,Math.floor(cell/3)*w,w,w,x+5,y+4,182,182);
       }
@@ -92,7 +97,18 @@ function cameos(cells: number[]) {
     map.needsUpdate=true;
   }
   heads.onload=draw;
-  map.addEventListener("dispose",()=>{heads.onload=null;});
+  for (const cell of new Set(cells)) {
+    const id=AVATARS[cell];
+    if (!isAnimal(id)) continue;
+    const image=new Image();
+    animals.set(cell,image);
+    image.onload=draw;
+    image.src=animalArt(id);
+  }
+  map.addEventListener("dispose",()=>{
+    heads.onload=null;
+    for (const image of animals.values()) image.onload=null;
+  });
   heads.src="/assets/tavern/heads9.webp";
   draw();
   return map;

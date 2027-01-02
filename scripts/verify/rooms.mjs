@@ -114,11 +114,22 @@ try {
   }
   assert.equal((await status()).seats, 10);
   assert.notEqual(a[0].auth.roomCode, b[0].auth.roomCode);
+  const head = { x:.4, y:.15, z:3.1, yaw:.3, pitch:0, wave:0, mouth:0 };
+  const seen = new Map();
+  for (const c of clients) c.socket.on("table:head", event => seen.set(c,event));
+  a[0].socket.emit("h", head);
+  await until(() => seen.size >= 4, "seated pose at own table");
+  assert.equal(seen.size,4);
+  for (const c of a.slice(1)) assert.deepEqual(seen.get(c), { playerId:a[0].auth.playerId, pose:head });
+  seen.clear();
   assert.equal((await send(a[0], "room:restart", { ...a[0].auth, roomCode: b[0].auth.roomCode })).ok, false);
   await ok(a[1], "m", encodeWalk({ ...toUnit(BAR.west, BAR.front + .5), jump: false, seated: false }));
   await ok(a[1], "s", { op: "pour", pour: 3 });
   await Promise.all([a[0], b[0]].map(c => ok(c, "room:start")));
   await until(() => clients.every(c => c.view.room.night?.step === "peek"), "two opening nights");
+  a[0].socket.emit("h",head);
+  await delay(120);
+  assert.equal(seen.size,0,"no head broadcasts during the night");
   assert.ok(a.every(c => c.pours === 1) && b.every(c => !c.pours));
   await Promise.all(a.map(c => ok(c, "night:act", { ...c.auth, action: "peek" })));
   await until(() => a.every(c => c.view.room.night.step === "bow"), "first table to lower heads");

@@ -124,6 +124,7 @@ async function enter(browser, origin, index, avatar) {
   page.on("websocket", socket => socket.on("framesent", ({ payload }) => {
     const packet = /^42\d*\["m",(\[[^\]]*\])/.exec(String(payload));
     if (packet) peer.sent = JSON.parse(packet[1]);
+    if (String(payload).startsWith('42["h",')) peer.head = JSON.parse(String(payload).slice(2))[1];
   }));
   await page.route("**/*.woff2", paceFonts);
   await page.goto(origin);
@@ -176,7 +177,10 @@ async function checkSeats(peers) {
   for (const viewer of peers) {
     await expect(world(viewer)).toBeVisible({ timeout: 15_000 });
     await expect(viewer.page.locator(".inn-room[data-flat]")).toHaveCount(0);
-    await expect(viewer.page.locator(".inn-camera, [data-bar], [data-camera]:not([data-camera=follow])")).toHaveCount(0);
+    await expect(viewer.page.locator("[data-bar]")).toHaveCount(0);
+    await expect(viewer.page.locator("[data-camera=reset]")).toBeVisible();
+    await expect(viewer.page.locator("[data-neck=menu]")).toBeVisible();
+    await expect(viewer.page.locator("[data-stick]")).toBeHidden();
     await expect(viewer.page.locator("[data-put]:visible, [data-leave-counter]:visible")).toHaveCount(0);
     await expect(stageOf(viewer)).toHaveAttribute("data-mode", "seat");
     await expect(seat(viewer, viewer)).toBeHidden();
@@ -184,7 +188,7 @@ async function checkSeats(peers) {
     if (viewer.mobile) await pinchOverview(viewer);
     await overview(viewer);
     await expect(viewer.page.locator(".inn-seat[data-player-id]")).toHaveCount(5);
-    await expect(viewer.page.locator(".inn-tricks button")).toHaveText(["跳跃", "回座", "全桌"]);
+    await expect(viewer.page.locator(".inn-tricks button:visible")).toHaveText(["离座", "全桌"]);
     for (const player of peers) {
       const card = seat(viewer, player);
       await expect(card).toContainText(player.name);
@@ -295,12 +299,41 @@ async function strafe(peer, during, direction = -1) {
   }
 }
 
+async function checkHead(peer) {
+  const menu = peer.page.locator("[data-neck=menu]");
+  if (peer.mobile) {
+    await menu.tap();
+    await peer.page.locator("[data-neck=Digit1]").tap();
+    await expect.poll(() => peer.head?.wave ?? 0).toBeGreaterThan(0);
+    await menu.tap();
+  } else {
+    await peer.page.keyboard.down("w");
+    try { await expect.poll(() => peer.head?.z ?? 0).toBeGreaterThan(0); }
+    finally { await peer.page.keyboard.up("w"); }
+    await peer.page.keyboard.press("r");
+    await expect.poll(() => peer.head?.z).toBe(0);
+  }
+  await expect(stageOf(peer)).not.toHaveAttribute("data-roaming","true");
+  await expect(peer.page.locator("[data-stick]")).toBeHidden();
+}
+
+async function stand(peer) {
+  await activate(peer, peer.page.locator("[data-stand]"));
+  await expect(stageOf(peer)).toHaveAttribute("data-roaming","true");
+  await expect(peer.page.locator(".inn-tricks button:visible")).toHaveText(["跳跃", "回座", "全桌"]);
+  await expect(peer.page.locator("[data-stick]")).toBeVisible();
+}
+
 async function sit(peer, viewer) {
+  const ready = action(peer, "ready");
+  const before = await ready.count() ? await ready.textContent() : null;
   if (peer.mobile) await peer.page.locator("[data-move=sit]").tap();
   else await peer.page.keyboard.press("r");
   await expect(peer.page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
   await expect(viewer.page.locator(`.inn-pawn[data-walker="${peer.id}"]`)).toHaveCount(0);
   await expect(seat(viewer, peer).locator(".inn-body.inn-away")).toHaveCount(0);
+  if (before) await expect(ready, "A tap on Sit must not toggle Ready").toHaveText(before);
+  await expect(peer.page.locator("[data-stand]")).toBeVisible();
   await expect(stageOf(peer), "Sitting down must bring the camera back to the chair").toHaveAttribute("data-mode", /^(seat|overview)$/);
 }
 
@@ -309,6 +342,7 @@ async function sit(peer, viewer) {
 async function checkStick(peer, viewer) {
   const page = peer.page;
   await page.bringToFront();
+  await stand(peer);
   const stick = page.locator("[data-stick]");
   const rect = await stageOf(peer).boundingBox();
   const jump = await page.locator("[data-move=jump]").boundingBox();
@@ -323,7 +357,7 @@ async function checkStick(peer, viewer) {
   await expect(floating).toBeVisible();
   const base = await floating.boundingBox();
   assert.ok(Math.hypot(base.x + base.width/2 - pivot.x, base.y + base.height/2 - pivot.y) < 2);
-  await expect(page.locator(".inn-stage[data-roaming]")).toHaveCount(0);
+  await expect(walker).toBeAttached();
   await touch("touchMove",point);
   await expect(walker).toBeAttached();
   const vector = await floating.evaluate(el => ["x","y"].map(axis => parseFloat(el.style.getPropertyValue("--stick-"+axis))));
@@ -346,6 +380,7 @@ async function checkMotion(peer, viewer) {
   await peer.page.bringToFront();
   await backToChair(peer); // Standing up from first person hands over to the follow camera.
   const walker = viewer.page.locator(`.inn-roam .inn-pawn[data-walker="${peer.id}"]`);
+  await stand(peer);
   const home = peer.sent ? [...peer.sent] : null;
   await strafe(peer, async jump => {
     await expect(peer.page.locator(".inn-stage[data-roaming]")).toBeVisible();
@@ -372,6 +407,7 @@ async function checkWorld(peers) {
   await follow.tap();
   await expect(stageOf(mobile)).toHaveAttribute("data-mode", "overview");
   await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await stand(mobile);
   const { width, height } = await stageOf(mobile).boundingBox();
   await stageOf(mobile).tap({ position: { x: width * .6, y: height * .5 } });
   const walker = peers[0].page.locator(`.inn-pawn[data-walker="${mobile.id}"]`);
@@ -397,6 +433,7 @@ async function checkCounter(peer, viewer) {
   const leave = stage.locator("[data-leave-counter]");
   // From the second chair, pushing right follows the table's tangent up to the bar.
   await backToChair(peer);
+  await stand(peer);
   await strafe(peer, () => expect(prompt).toContainText("吧台", { timeout: 15000 }), 1);
   await expect(stage).toHaveAttribute("data-mode", "follow");
   await activate(peer, prompt);
@@ -541,6 +578,7 @@ async function checkWithdrawal(peers) {
   }
   await overview(leader);
   const cards = leader.page.locator(".player-card[role=button]");
+  await stand(voter);
   await tapStick(voter, .2, -.87);
   const pawn = leader.page.locator(`.inn-pawn[data-walker="${voter.id}"]`);
   await expect(pawn).toBeAttached();
@@ -588,6 +626,8 @@ async function checkWithdrawal(peers) {
   }
   await expect(stageOf(leader)).toHaveAttribute("data-mode", "overview");
   const replacement = await propose(2);
+  // Let the camera move from the overview and the wider seated lens to the switches.
+  await delay(800);
   // Vote on the glass switches themselves. One dissenter exercises red and green together.
   for (const peer of peers) {
     const box = await stageOf(peer).boundingBox();
@@ -596,6 +636,7 @@ async function checkWithdrawal(peers) {
     const y = box.y+box.height*.5-.045*focal;
     if (peer.mobile) await peer.page.touchscreen.tap(x,y);
     else await peer.page.mouse.click(x,y);
+    await expect(action(peer, "vote-yes"), peer.name + " lamp").toBeHidden();
   }
   await expect(stageOf(leader)).toHaveAttribute("data-lights","", {timeout:4000});
   await expect(leader.page.locator(".lamp-tally")).toHaveText(/4\s*1/);
@@ -630,6 +671,9 @@ try {
   }
   await checkSeats(peers);
   console.log("5 browser sessions with 3D canvases, desktop and touch seating, avatar change and ready status after reload PASS");
+  await checkHead(peers[0]);
+  await checkHead(peers[1]);
+  console.log("Keyboard reach, touch wave and seated movement lock PASS");
   await checkMotion(peers[0], peers[1]);
   await checkMotion(peers[1], peers[0]);
   console.log("Remote movement, jumping and sitting PASS");

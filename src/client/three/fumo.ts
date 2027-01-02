@@ -144,7 +144,16 @@ export function fumoHead(){
   pillow(g,face,0,-.036,.103,.645,.513,.46,2/2.44,48);
   hair(g);headBow(g);
   for(const s of signs) eyes(g,s);
-  stitch(g,0x543337,.007,[[-.104,-.313],[-.074,-.329],[-.025,-.334],[.052,-.332],[.099,-.312]]);
+  const smile=joint(g,0,0,0),laugh=joint(g,0,0,0);
+  smile.userData.mouth="smile";
+  laugh.userData.mouth="laugh";
+  laugh.visible=false;
+  stitch(smile,0x543337,.007,[[-.104,-.313],[-.074,-.329],[-.025,-.334],[.052,-.332],[.099,-.312]]);
+  cloth(laugh,0x723544,20,4,(u,v)=>{
+    const x=(2*u-1)*.106,y=-.31-.087*(1-(2*u-1)**2)*(1-v);
+    return [x,y,zFace(x,y)+.008];
+  });
+  stitch(laugh,0xff9b9b,.012,[[-.047,-.36],[0,-.377],[.047,-.36]],.013);
   return g;
 }
 function wings(g:T.Group) {

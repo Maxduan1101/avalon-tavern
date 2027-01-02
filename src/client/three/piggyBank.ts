@@ -6,6 +6,7 @@ import { joint, oval, part } from "./snowHeads";
 
 /** The middle of each hat, between ears, in head-local coordinates. */
 const perch: Record<Avatar, number> = {
+  pig:.58, fox:.78, dog:.73, goat:.78, rabbit:.91, shark:.77,
   moss: .787, kid: .95, phone: .78, bun: 1.019, ice: .64, penguin: .94, snowcat: .54, rose: .68, blush: .732,
 };
 const maxTiers = 3;

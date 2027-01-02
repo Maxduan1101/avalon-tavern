@@ -1,6 +1,10 @@
 import * as T from "three";
 import { type PlayerPublic, type PrivatePlayerState, type PublicRoomState } from "../../shared/game";
-import { avatarForSeat, type Avatar, type TableGesture } from "../../shared/tavern";
+import { hasAnimalPack, visibleOutfit } from "../animals";
+import { HeadMotion } from "./headMotion";
+import { Actor as AnimalActor, OutfitLibrary } from "./animalActor";
+import { glove, muzzle } from "./handProps";
+import { headAllowed, isAnimal, type HeadEvent, type HeadPose, type Avatar, type TableGesture } from "../../shared/tavern";
 import { DEFAULT_FIXTURES, FIXTURES, nearestFixture, canReachFixture, type Fixture } from "../../shared/fixtures";
 import { BAR, ROOM, SPOTS, TABLE, mustSit, near, seatSpot, settle, toWorld } from "../../shared/floorPlan";
 import { WALK_SPEED, HOP_MS, JUMP_HEIGHT, underfoot } from "../../shared/parkour";
@@ -38,6 +42,7 @@ const point = new T.Vector3();
 
 /** Wires the world's interactions to the socket layer. */
 export interface WorldHooks {
+  head(pose: HeadPose): void;
   reading(open: boolean): void;
   finish(): void;
   choose(playerId: string): void;
@@ -60,7 +65,8 @@ export interface BindInput {
 }
 
 type Guest = {
-  actor: Actor;
+  actor: Actor | AnimalActor;
+  remote?: { pose: HeadPose; at: number };
   avatar: Avatar;
   shadow: T.Mesh;
   die: Die;
@@ -103,6 +109,15 @@ export class World {
   private scene = new T.Scene();
   private hall: HallParts;
   private shade: T.Mesh;
+  private animals = new OutfitLibrary();
+  private neck = new HeadMotion();
+  private headMenu = false;
+  private neckButton?: HTMLButtonElement;
+  private headPad?: HTMLElement;
+  private gunHand = glove();
+  private flare = muzzle();
+  private holder?: string;
+  private drawnAt = -Infinity;
   private wardrobe = new Map<Avatar, ReturnType<typeof costume>>();
   private guests = new Map<string, Guest>();
   private trophies?: PiggyBank;
@@ -187,10 +202,17 @@ export class World {
     this.scene.add(this.hall.root);
     this.shade = contactShade();
     this.disc = this.makeFloorMarker();
-    this.gun = this.makeGun();
+    this.gun = new T.Group();
+    this.gun.add(this.gunHand,this.flare);
+    if (!hasAnimalPack) this.gun.add(this.makeGun());
+    else void this.animals.get("revolver").then(model => {
+      if (!this.disposed) this.gun.add(model);
+    },()=>{ if (!this.disposed) this.gun.add(this.makeGun()); });
     this.scene.add(this.gun, this.disc, this.board.root, this.party.root, this.ballots.root, this.lamps.root, this.showdown.root);
     this.gun.visible = false;
     this.view = new View();
+    this.view.canLook=()=>this.atChair() && !this.ledger?.open && !document.querySelector("dialog[open],.modal-overlay,.game-result-overlay");
+    this.view.canWalk=()=>this.motionRef.roaming;
     this.view.onTap=(x,y)=>this.tap(x,y);
     this.view.onFloor = (x, z) => {
       if (this.view.roomView) this.view.setMode("seat");
@@ -390,6 +412,8 @@ export class World {
       return;
     }
     this.stage = element;
+    this.neckButton = element.querySelector<HTMLButtonElement>("[data-neck=menu]") ?? undefined;
+    this.headPad = element.querySelector<HTMLElement>(".head-pad") ?? undefined;
     this.center = element.querySelector<HTMLElement>(".inn-center") ?? undefined;
     if (host.firstChild !== this.gpu.domElement) host.replaceChildren(this.gpu.domElement);
     this.seats = Array.from(element.querySelectorAll<HTMLElement>(".inn-seat"));
@@ -461,8 +485,10 @@ export class World {
       this.placing=false;this.errand=undefined;
       if (phase !== "result") this.shot = undefined;
       if (phase === "lobby" || phase === "reveal" || phase === "result" || (data.state && mustSit(data.state.phase))) {
-        this.view.setMode("seat");
-        this.view.reset();
+        if (!(phase==="result" && this.view.mode==="aim")) {
+          this.view.setMode("seat");
+          this.view.reset();
+        }
       }
       if (!this.motionRef.roaming) {
         if (phase === "team" && data.priv?.canPropose) this.view.raise(true);
@@ -498,16 +524,21 @@ export class World {
     }
     for (const [id, guest] of this.guests) {
       const player = players.find(p => p.id === id);
-      const avatar = player?.avatar ?? avatarForSeat(player?.position ?? 0);
+      const avatar = visibleOutfit(player?.avatar,player?.position);
       if (!player || avatar !== guest.avatar) this.removeGuest(id, guest);
     }
     players.forEach((player, i) => {
       const spot = seatSpot(i, count || players.length);
       let guest = this.guests.get(player.id);
       if (!guest) {
-        const avatar = player.avatar ?? avatarForSeat(player.position);
-        if (!this.wardrobe.has(avatar)) this.wardrobe.set(avatar, costume(avatar));
-        const actor = new Actor(this.wardrobe.get(avatar)!,true);
+        const avatar = visibleOutfit(player.avatar,player.position);
+        let actor:Actor | AnimalActor;
+        if (isAnimal(avatar)) {
+          actor = new AnimalActor(this.animals,avatar,shadowSize(display,this.coarse)>0);
+        } else {
+          if (!this.wardrobe.has(avatar)) this.wardrobe.set(avatar,costume(avatar));
+          actor = new Actor(this.wardrobe.get(avatar)!,true);
+        }
         const card = new IdentityCard(this.back);
         guest = {
           actor, avatar, shadow: this.shade.clone(), die: new Die(),
@@ -545,17 +576,22 @@ export class World {
     const gun = state?.gun;
     const armed = !!priv?.armed && gun?.holder === me;
     if (armed && state?.phase === "assassin" && this.view.mode !== "aim") this.view.setMode("aim");
-    if ((!armed || state?.phase !== "assassin") && this.view.mode === "aim") this.view.setMode("seat");
+    const holder = state?.phase === "assassin" && !state.recovery ? gun?.holder : undefined;
+    if (holder && holder !== this.holder) {
+      this.drawnAt = performance.now();
+      this.sound.play("cock");
+    }
+    this.holder = holder;
     this.buildFlames(state, priv);
     this.updateNightManners();
-    this.gun.visible = false;
-    if (this.view.mode === "aim") this.gun.visible = true;
+
     // The shot plays once when the result arrives.
     if (state?.phase === "result" && state.phaseId !== this.shownResult && !state.recovery) {
       this.shownResult = state.phaseId;
       this.playShot(state);
     }
-    if (this.view.mode === "aim" && this.crosshair) this.crosshair.hidden = false;
+    if ((!armed || state?.phase !== "assassin") && this.view.mode === "aim" && !this.shot) this.view.setMode("seat");
+    if (this.view.mode === "aim" && this.crosshair && !this.shot) this.crosshair.hidden = false;
     else if (this.crosshair) this.crosshair.hidden = true;
   }
 
@@ -613,7 +649,8 @@ export class World {
     const now = performance.now();
     const kind = details.kind === "assassinMiss" ? "miss" : "hit";
     this.shot = { start: now, kind, targetId: details.targetPlayerId };
-    this.view.raise(true);
+    this.sound.play("shot");
+    if (this.view.mode!=="aim") this.view.raise(true);
     // Muzzle flash near the shooter's chair.
     const shooterId = details.shooterId ?? state.gun?.holder ?? state.revealedRoles.find(role => role.role === "assassin")?.playerId ?? this.me;
     this.shotShooter = shooterId;
@@ -631,6 +668,11 @@ export class World {
     const shot = this.shot;
     if (!shot) return;
     const age = now - shot.start;
+    if (this.view.mode==="aim" && age>480) {
+      this.view.setMode("seat");
+      this.view.reset();
+      this.view.raise(true);
+    }
     const shooterId = this.shotShooter ?? this.me;
     const targetId = shot.kind === "miss" ? shooterId : shot.targetId;
     const target = targetId ? this.guests.get(targetId) : undefined;
@@ -643,7 +685,7 @@ export class World {
   }
 
   private walkTo(x: number, z: number) {
-    if (!this.motionRef || this.state?.phase && mustSit(this.state.phase)) return;
+    if (!this.motionRef?.roaming || this.state?.phase && mustSit(this.state.phase)) return;
     this.headingToBar = false;
     this.errand=undefined;
     this.motionRef.roamTo(x, z);
@@ -683,9 +725,68 @@ export class World {
   // ------------------------------------------------------------------ input
 
   private keys = new AbortController();
+  head({playerId, pose}: HeadEvent) {
+    const guest = this.guests.get(playerId);
+    if (guest && playerId !== this.me && this.social())
+      guest.remote = {pose, at:performance.now()};
+  }
+
+  private social() {
+    // Keep both voting lamps and mission cards clear, even for poses held before the deal.
+    return !!this.state && !this.state.recovery && !this.state.night && headAllowed(this.state.phase) &&
+      !this.view.dealing && !this.view.mission && !this.view.ballot;
+  }
+
+  private atChair() {
+    return this.social() && !this.motionRef.roaming && this.view.raisable() && !this.cardOpen && !this.view.peek && !this.placing;
+  }
+
+  private headKey(code:string, source = code) {
+    if (code === "menu") { this.headMenu = !this.headMenu; return true; }
+    if (code === "KeyV") {
+      if (this.view.raised) this.view.raise(false);
+      this.headMenu = false;
+      if (this.view.looking) this.view.releaseLook();
+      else this.view.lockLook();
+      return true;
+    }
+    if (code === "KeyR") this.view.reset();
+    return this.neck.press(code, performance.now(), source);
+  }
+
+  private tickHeads(now:number, dt:number) {
+    const active = this.atChair();
+    const expanded = active && this.headMenu;
+    if (this.neckButton) {
+      if (this.neckButton.hidden === active) this.neckButton.hidden = !active;
+      if (this.neckButton.getAttribute("aria-expanded") !== String(expanded))
+        this.neckButton.setAttribute("aria-expanded",String(expanded));
+    }
+    if (this.headPad && this.headPad.hidden === expanded) this.headPad.hidden = !expanded;
+    if (!active) {
+      this.neck.reset();
+      this.headMenu = false;
+      this.view.head = undefined;
+    } else {
+      const {yaw,pitch} = this.view.gaze;
+      this.view.head = this.neck.update(dt,now,yaw,pitch);
+      const packet = this.neck.packet(now);
+      if (packet) this.hooks?.head(packet);
+    }
+    if (this.view.looking) {
+      if (!this.view.canLook?.() || this.view.raised) this.view.releaseLook();
+      else if (this.stage && !this.stage.dataset.looking) this.stage.dataset.looking="locked";
+    }
+  }
+
   private bindKeys() {
     const signal = this.keys.signal;
-    window.addEventListener("blur", () => this.hideCard(), { signal });
+    window.addEventListener("blur", () => { this.hideCard(); this.neck.blur(); }, {signal});
+    window.addEventListener("keyup",e=>this.neck.release(e.code),{signal});
+    for (const type of ["pointerup","pointercancel"] as const) {
+      window.addEventListener(type,e=>this.neck.release(String(e.pointerId)),{signal,capture:true});
+    }
+    window.addEventListener("focusin",e=>{ if (this.typing(e.target)) this.neck.blur(); },{signal});
     document.addEventListener("visibilitychange", () => { if (document.hidden) this.hideCard(); }, { signal });
 
     window.addEventListener("keydown", event => this.onKey(event), { signal, capture: true });
@@ -706,6 +807,10 @@ export class World {
     const mode = this.view.mode;
     if (this.ledger?.open)return;
     const key = event.code;
+    if (this.atChair() && (event.repeat ? /^(Key[WASDROV]|Arrow(Left|Right|Up|Down)|Digit[1-4])$/.test(key) : this.headKey(key))) {
+      event.preventDefault();
+      return;
+    }
     if (key === "Escape" && this.cardOpen) { this.hooks?.finish(); event.preventDefault(); return; }
     if (this.view.lookout && key === "Escape") { this.view.lookOutside(); event.preventDefault(); return; }
     if(this.placing && key==="Escape"){this.placing=false;event.preventDefault();return;}
@@ -775,6 +880,7 @@ export class World {
     if (this.cardOpen) this.hooks?.finish();
     else {
       this.cardSince = performance.now();
+      this.view.releaseLook();
       this.cardOpen = true;
       this.hooks?.reading(true);
     }
@@ -783,6 +889,15 @@ export class World {
 
   private onPointer(event: PointerEvent) {
     if (this.disposed || !this.stage?.isConnected || !(event.target instanceof Element)) return;
+    if (this.view.looking) return;
+    const neck = event.target.closest<HTMLElement>("[data-neck]")?.dataset.neck;
+    if (event.button === 0 && this.stage.contains(event.target) && this.atChair() && neck && this.headKey(neck,String(event.pointerId))) {
+      event.preventDefault();
+      return;
+    }
+    if (event.button === 0 && event.target.closest("[data-camera=reset]") && this.atChair()) {
+      this.neck.press("KeyR",performance.now(),String(event.pointerId));
+    }
     if (event.button !== 0 || !this.stage.contains(event.target) || event.target.closest("button,[data-camera],.player-card[role=button]")) return;
     if (this.view.mode === "aim") return;
     if (this.view.mode === "mix" || this.placing) return;
@@ -838,7 +953,7 @@ export class World {
   }
 
   private goToBar() {
-    if (!this.state || this.state.recovery || mustSit(this.state.phase)) return;
+    if (!this.motionRef.roaming || !this.state || this.state.recovery || mustSit(this.state.phase)) return;
     if (this.byBar) return this.enterBar();
     if (this.view.mode === "overview") this.view.setMode("seat");
     this.walkTo(SPOTS.mix.x, SPOTS.mix.z + .37);
@@ -1022,7 +1137,7 @@ export class World {
         }
       }
     }
-    if (ray.ray.intersectsBox(barBounds) || ray.ray.intersectsBox(cabinetBounds)) {
+    if (this.motionRef.roaming && (ray.ray.intersectsBox(barBounds) || ray.ray.intersectsBox(cabinetBounds))) {
       this.goToBar();
       return true;
     }
@@ -1136,6 +1251,7 @@ export class World {
         Math.hypot(pos.vx,pos.vz)>.45 || !canReachFixture(opening.id,pos.x,pos.z))) this.view.lookOutside();
     this.view.serve=!!this.cups[this.me]?.left && !this.hall.counter.busy;
     this.tickCards(now, elapsed);
+    this.tickHeads(now,dt);
     this.view.update(rect, mine?.actor.root.position, clamp(elapsed * .001, .001, .4), this.width, this.height);
     // From above the table the camera rises through the roof; the beams and chandelier would fill the view.
     this.hall.sky.visible = !this.view.dealing?.lights && this.view.elevation < .24 && camera.position.y < ROOM.height - .25;
@@ -1202,7 +1318,12 @@ export class World {
       guest.actor.sip = Math.sin(pi * clamp(since / 860, 0, 1));
       guest.actor.carrying = !!this.cups[id] || since < 850;
       this.drawCard(id, guest, now);
-      guest.actor.animate(now, dt, this.guestIndex(id), !roaming, guest.yaw, roaming ? guest.speed : 0, roaming ? jump : 0, Number(selected || seatEl?.matches(":hover")));
+      if (!this.social() || roaming || (guest.remote && now-guest.remote.at > 2500)) guest.remote = undefined;
+      const head = id === this.me ? this.view.head : guest.remote?.pose;
+      guest.actor.aiming = id === (this.shot ? this.shotShooter : this.holder)
+        ? T.MathUtils.smoothstep(now-this.drawnAt,0,420) * (1-T.MathUtils.smoothstep(now-(this.shot?.start ?? Infinity),420,980)) : 0;
+      if (guest.actor instanceof AnimalActor) guest.actor.gripping=this.state?.night?.step==="peek" && guest.examinedAt!==undefined ? .47 : 0;
+      guest.actor.animate(now, dt, this.guestIndex(id), !roaming, guest.yaw, roaming ? guest.speed : 0, roaming ? jump : 0, Number(selected || seatEl?.matches(":hover")), head, id === this.me);
       if (roaming && guest.speed > .12) {
         guest.step += dt * guest.speed;
         if (guest.step >= .215) { this.play(id, "step"); guest.step %= .215; }
@@ -1270,17 +1391,21 @@ export class World {
       const py = wide ? clamp(sy, top, Math.max(top, rect.height - edge)) : sy;
       seat.style.left = px + "px";
       seat.style.top = py + "px";
-      const tagY = point.set(anchor.x, 1.27, anchor.z).project(camera);
       const direction = guest.angle + this.view.heading;
+      // The second pair of guests sits behind the near pair in a full room.
+      // Lift those two labels into the clear space over their own heads.
+      const above = !wide && this.seats.length >= 9 && this.view.mode==="seat" &&
+        this.state?.phase==="lobby" && Math.cos(direction)>-.52 && Math.cos(direction)<-.09;
+      const tagY = point.set(anchor.x,above ? 3.28 : 1.27,anchor.z).project(camera);
       const side = Math.sin(direction);
       // On a wide screen keep the far guests' names inside the rim, clear of nearby faces.
       const inset = !wide && rect.width >= 540 && this.seats.length >= 6 && Math.cos(direction) > -.1;
       const push = side * Math.pow(Math.abs(side), 5) * Math.min(rect.width * .05, 65) * (inset ? -.55 : 1);
-      const labelX = ownRack ? 0 : clamp(sx + push, limit, rect.width - limit) - px;
+      const labelX = ownRack ? 0 : clamp(sx + (above ? 0 : push), limit, rect.width - limit) - px;
       const stagger = !wide && this.seats.length >= 8 && rect.width < 540
         ? Math.max(0, .20 - Math.cos(direction)) * 36 : 0;
       seat.style.setProperty("--label-x", Math.round(labelX) + "px");
-      seat.style.setProperty("--label-y", Math.round(offsetY - tagY.y * this.height * .5 - sy + 5 + stagger) + "px");
+      seat.style.setProperty("--label-y", Math.round(above ? Math.max(66,offsetY - tagY.y * this.height * .5) - sy : offsetY - tagY.y * this.height * .5 - sy + 5 + stagger) + "px");
       seat.classList.toggle("is-aimed", aimed?.id === id);
       seat.classList.toggle("is-lit", !!this.flames.get(id)?.visible);
     });
@@ -1544,30 +1669,41 @@ export class World {
   }
 
   private tickAim(now: number, camera: T.PerspectiveCamera, rect: DOMRect, target: PlayerPublic | null) {
-    if (this.view.mode !== "aim") return;
-    const guest = this.guests.get(this.me);
-    if (!guest) return;
-    // The revolver sits in the lower right of the view, following the aim.
-    const cam = camera;
-    const right = new T.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
-    const down = new T.Vector3(0, -1, 0).applyQuaternion(cam.quaternion);
-    const fwd = new T.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
-    const recoil = this.shot && now - this.shot.start < 180 ? 1 - (now - this.shot.start) / 180 : 0;
-    this.gun.visible = true;
-    const focal = this.height / (2 * Math.tan(T.MathUtils.degToRad(cam.fov) * .5));
-    const distance = .64;
-    const x = rect.width * .22 / focal, y = rect.height * .32 / focal;
-    this.gun.position.copy(cam.position).addScaledVector(right, distance * x).addScaledVector(down, distance * y - recoil * .06).addScaledVector(fwd, distance);
-    this.gun.quaternion.copy(cam.quaternion);
-    this.gun.rotateY(-pi + Math.atan(x));
-    this.gun.rotateX(-Math.atan(y));
-    this.gun.rotateZ(recoil * -.35);
+    const age = this.shot ? now-this.shot.start : Infinity;
+    const firstPerson = this.view.mode === "aim";
+    const shooterId = this.shot ? this.shotShooter : this.holder;
+    const shooter = shooterId && this.guests.get(shooterId);
+    this.gun.visible = !!shooter && (!this.shot || age < 950);
+    if (!shooter || !this.gun.visible) return;
+    const recoil = this.reduced ? 0 : Math.pow(clamp(1-age/370,0,1),2);
+    const pull = 1 - T.MathUtils.smoothstep(now-this.drawnAt,0,420);
+    this.flare.visible = age < 115;
+    this.flare.scale.setScalar(.36+recoil*.26);
+    this.gunHand.visible = firstPerson;
+    if (!firstPerson) {
+      shooter.actor.holdGun(this.gun.position);
+      const victim = this.shot?.targetId && this.guests.get(this.shot.targetId);
+      this.gun.lookAt(victim ? new T.Vector3(victim.x,2.14,victim.z) : new T.Vector3(0,1.95,0));
+      this.gun.rotateX(-.28*recoil);
+      this.gun.scale.setScalar(1.89);
+      return;
+    }
+    const focal = this.height/(2*Math.tan(T.MathUtils.degToRad(camera.fov)*.5));
+    const x = rect.width*.159/focal, y = rect.height*.259/focal;
+    const distance = .56;
+    const size = clamp(rect.height/focal,.58,1.35);
+    this.gun.scale.setScalar(size);
+    this.gun.position.set(distance*x, -distance*y + recoil*.046 - pull*.39, -distance+recoil*.065);
+    this.gun.position.applyQuaternion(camera.quaternion).add(camera.position);
+    this.gun.quaternion.copy(camera.quaternion);
+    this.gun.rotateY(pi+Math.atan(x)*.78);
+    this.gun.rotateX(-Math.atan(y)*.62-recoil*.32+pull*.8);
+    this.gun.rotateZ(-.06-recoil*.21-pull*.52);
     if (this.crosshair) {
       this.crosshair.classList.toggle("hot", !!target);
-      this.crosshair.style.left = rect.width / 2 + "px";
-      this.crosshair.style.top = rect.height / 2 + "px";
+      this.crosshair.style.left = rect.width/2+"px";
+      this.crosshair.style.top = rect.height/2+"px";
     }
-    void guest;
   }
 
   private tickFx(now: number, dt: number) {
@@ -1610,6 +1746,7 @@ export class World {
     this.ballots.dispose();
     this.back.dispose();
     this.scene.environment?.dispose();
+    this.animals.dispose();
     disposeAssets(this.scene, this.shade, ...outfits);
     this.scene.traverse(node => { if (node instanceof T.Light && node.shadow) node.shadow.dispose(); });
     this.gpu.dispose();

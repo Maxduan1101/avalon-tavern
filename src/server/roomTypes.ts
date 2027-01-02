@@ -24,6 +24,8 @@ export interface PlayerInternal {
 export const MAX_AWAY_RECORDS = 1024;
 
 export interface RoomInternal {
+  /** Only new human results awaiting the same SQLite commit as this room. Never restored or broadcast. */
+  pendingScores?: import("../shared/leaderboard").ScoreEntry[];
   /** Scores for vacated human seats only. Never part of a player's public or private view. */
   awayRecords?: { name: string; record: NonNullable<PlayerInternal["record"]> }[];
   tableRules?: import("../shared/tableProfile").TableProfile;

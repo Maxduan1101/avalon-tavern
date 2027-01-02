@@ -49,6 +49,15 @@ afterEach(async () => {
 });
 
 describe("Tavern appearance and live actions", () => {
+  it("only reads standings for a live seat and accepts no scores from clients", async () => {
+    const player = await connectClient();
+    expect(await emitAck(player, "leaderboard:get", { page: 0 })).toMatchObject({ ok: false });
+    authFrom(await emitAck(player, "room:create", { name: "Guest" }));
+    expect(await emitAck(player, "leaderboard:get", { page: -1 })).toMatchObject({ ok: false });
+    expect(await emitAck(player, "leaderboard:get", { page: 0, wins: 3 })).toMatchObject({ ok: false });
+    expect(await emitAck(player, "leaderboard:get", { page: 0 })).toEqual({ ok: true, entries: [], more: false });
+  });
+
   it("defaults unspecified hosts and guests to penguin and broadcasts a switch to snowcat", async () => {
     const host = await connectClient(), guest = await connectClient();
     const states = trackRoomStates(host);

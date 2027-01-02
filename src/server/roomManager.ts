@@ -1,4 +1,5 @@
 import crypto, { randomBytes } from "node:crypto";
+import { nicknameKey } from "../shared/leaderboard";
 import {
   ASSASSINATION_DURATION_MS,
   assertPlayerCount,
@@ -259,8 +260,8 @@ export class RoomManager {
     if (room.phase !== "lobby") throw new Error("游戏已经开始，不能加入。");
     if (room.players.length >= (room.tableRules?10:room.targetPlayerCount)) throw new Error("房间人数已满。");
     const safeName = this.normalizePlayerName(name);
-    const nameKey = safeName.toLocaleLowerCase();
-    if (room.players.some((player) => player.name.toLocaleLowerCase() === nameKey)) {
+    const nameKey = nicknameKey(safeName);
+    if (room.players.some((player) => nicknameKey(player.name) === nameKey)) {
       throw new Error("房间内已有同名玩家。");
     }
 
@@ -270,7 +271,7 @@ export class RoomManager {
     // A nickname can restore a score, never an old session, role or privilege.
     const scores = room.awayRecords;
     if (scores) {
-      const i = scores.findIndex(entry => entry.name.toLocaleLowerCase() === nameKey);
+      const i = scores.findIndex(entry => nicknameKey(entry.name) === nameKey);
       if (i >= 0) player.record = scores.splice(i, 1)[0].record;
     }
     if(firstInVacant)room.hostId=player.id;
@@ -287,7 +288,7 @@ export class RoomManager {
     if (!Number.isInteger(count) || count < 1) throw new Error("NPC 数量无效。");
     if (room.players.length + count > room.targetPlayerCount) throw new Error("空座不足。");
 
-    const names = new Set(room.players.map((player) => player.name.toLocaleLowerCase()));
+    const names = new Set(room.players.map((player) => nicknameKey(player.name)));
     const roster: readonly Avatar[] = this.limits.animalPack ? AVATARS : HOUSE_AVATARS;
     // A restored room may still contain animal IDs when this server has no optional art.
     // Count the same fallback outfits the clients show, without rewriting saved choices.
@@ -295,9 +296,9 @@ export class RoomManager {
       !avatar || (!this.limits.animalPack && isAnimal(avatar)) ? avatarForSeat(position) : avatar);
     const usage = roster.map(id => visible.filter(avatar => avatar === id).length);
     for (let i = 0; i < count; i += 1) {
-      const availableNames = AI_NAMES.filter(name => !names.has(name.toLocaleLowerCase()));
+      const availableNames = AI_NAMES.filter(name => !names.has(nicknameKey(name)));
       const name = availableNames[crypto.randomInt(availableNames.length)];
-      names.add(name);
+      names.add(nicknameKey(name));
       // Prefer unused outfits, then distribute repeats evenly at larger tables.
       const least = Math.min(...usage);
       const outfits = roster.filter((_, index) => usage[index] === least);
@@ -1014,6 +1015,9 @@ export class RoomManager {
       const tally = player.record ??= { wins: 0, losses: 0 };
       if (won) tally.wins++;
       else tally.losses++;
+      if (!player.isAI) {
+        (room.pendingScores ??= []).push({ name: player.name, avatar: player.avatar, wins: won ? 1 : 0, losses: won ? 0 : 1 });
+      }
     }
   }
 

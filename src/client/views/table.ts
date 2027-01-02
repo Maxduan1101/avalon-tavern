@@ -209,6 +209,7 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
       </div>
       <div class="look-lock" aria-hidden="true"><i></i><span>自由环视 <kbd>Esc</kbd> 释放鼠标</span></div>
       <div class="head-pad" hidden aria-label="座位动作" role="group">
+        <button type="button" data-neck="toggle" aria-pressed="true">移动脖子<span aria-hidden="true">开</span></button>
         <button data-neck="KeyW">伸头 <kbd>W</kbd></button><button data-neck="KeyS">缩短 <kbd>S</kbd></button>
         <button data-neck="KeyR">收回 <kbd>R</kbd></button>
         <button data-neck="Digit1">举手 <kbd>1</kbd></button><button data-neck="Digit2">摇头 <kbd>2</kbd></button>

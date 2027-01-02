@@ -4,6 +4,34 @@ import { FIXTURES, MAIN_SWITCH, nearestFixture } from "../../shared/fixtures";
 import { settle } from "../../shared/floorPlan";
 import { View } from "./camera";
 
+it("prioritizes picking pieces over mouse look and requires leaving the chair before walking", () => {
+  vi.stubGlobal("matchMedia", () => ({matches:true}));
+  try {
+    const view=new View();
+    view.update({left:0,top:0,width:1280,height:720} as DOMRect,undefined,1/60);
+    const lock=vi.spyOn(view,"lockLook").mockImplementation(()=>{});
+    const walk=view.onFloor=vi.fn();
+    view.canWalk=()=>false;
+    view.onTap=()=>true;
+    view.tap(640,500,true);
+    expect(lock).not.toHaveBeenCalled();
+    view.onTap=()=>false;
+    view.tap(640,500);
+    expect(lock).not.toHaveBeenCalled();
+    view.tap(640,500,true);
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(walk).not.toHaveBeenCalled();
+    view.turn(120,40);
+    const gaze=view.gaze;
+    view.update({left:0,top:0,width:1280,height:720} as DOMRect,undefined,1/60);
+    expect(view.gaze).toEqual(gaze);
+    view.canWalk=()=>true;
+    view.tap(640,500,true);
+    expect(walk).toHaveBeenCalledTimes(1);
+    expect(lock).toHaveBeenCalledTimes(1);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("exposes each fixture from walkable floor, even between a lamp and a window", () => {
   for (const f of FIXTURES) {
     const p = settle(f.x,f.z);

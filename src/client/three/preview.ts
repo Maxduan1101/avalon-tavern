@@ -1,5 +1,6 @@
 import * as T from "three";
-import { type Avatar } from "../../shared/tavern";
+import { Actor as AnimalActor, OutfitLibrary } from "./animalActor";
+import { isAnimal, type Avatar } from "../../shared/tavern";
 import { Actor, costume } from "./actor";
 import { lightRoom, contact } from "./stage";
 import { display, renderRatio, shadowsOn } from "../display";
@@ -23,10 +24,11 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
   const backdrop=new T.DirectionalLight(0xffdfbf,.93);
   backdrop.position.set(2,1,3);
   scene.add(backdrop);
-  const models=new Map<Avatar,Actor>();
+  const models=new Map<Avatar,Actor | AnimalActor>();
+  const library=new OutfitLibrary();
   const model=(avatar:Avatar)=>{
     if(!models.has(avatar)) {
-      const guest=new Actor(costume(avatar));
+      const guest=isAnimal(avatar) ? new AnimalActor(library,avatar,false) : new Actor(costume(avatar));
       scene.add(guest.root);
       models.set(avatar,guest);
     }
@@ -72,6 +74,8 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
     }
     host.dataset.preview="flat";
     canvas.remove();
+    for (const model of models.values()) model.dispose();
+    library.dispose();
     key.shadow.dispose();
     disposeAssets(scene);
     gpu.dispose();

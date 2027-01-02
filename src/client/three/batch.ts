@@ -69,6 +69,7 @@ export function disposeAssets(...roots: T.Object3D[]) {
       if (closingScene || !sharedFinishes.has(mat)) assets.add(mat);
       if (mat.map) assets.add(mat.map);
       if (mat.emissiveMap) assets.add(mat.emissiveMap);
+      if (mat.normalMap) assets.add(mat.normalMap);
       if (mat.bumpMap) assets.add(mat.bumpMap);
       if (mat.roughnessMap) assets.add(mat.roughnessMap);
     }

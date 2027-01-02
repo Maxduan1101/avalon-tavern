@@ -7,6 +7,7 @@ export function tavernControls(): string {
       <i aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 3 19 13 29 16 19 19 16 29 13 19 3 16 13 13Z"/></svg></i>
     </div>
     <div class="inn-tricks">
+      <button data-stand title="离座后开启走动和跳跃">${icon("sit",20)}离座</button>
       <button data-move="jump" title="空格跳跃">${icon("jump",22)}跳跃</button>
       <button data-move="sit" title="按 R 回座">${icon("sit",22)}回座</button>
       <button data-camera="follow" aria-pressed="false" title="切换全桌视角（F）">${icon("focus",22)}全桌</button>

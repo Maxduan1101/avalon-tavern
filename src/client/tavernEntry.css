@@ -380,3 +380,28 @@
   [data-world] .inn-play:has(.foyer-invite) .inn-stage .inn-center.inn-offset { margin-left:0; }
   .inn-play .foyer-invite { padding-inline:7px; }
 }
+
+.portrait.public-portrait.inn-art.animal-art,.inn-picture.animal-art[data-preview=pending]::before {
+  background:var(--animal) center bottom / contain no-repeat;
+}
+.guise-print.animal-art { background:radial-gradient(ellipse at 50% 53%,#667785,#2c3f4e 67%,#16232e); }
+.guise-print.animal-art .guise-figure {
+  height:min(94%,97cqw); aspect-ratio:1; bottom:0;
+  background:var(--animal) center bottom / contain no-repeat;
+}
+.inn-welcome .guise-grid,.inn-wardrobe .guise-grid { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.modal-content.inn-wardrobe { width:min(980px,100%); }
+.modal-content.inn-wardrobe .modal-body { grid-template-columns:minmax(0,.64fr) minmax(0,1fr); }
+.inn-wardrobe .guise-grid { width:min(100%,570px,145svh - 300px); gap:clamp(5px,1vw,12px); }
+.inn-wardrobe .guise-name { font-size:clamp(10px,2.6cqw,14px); }
+@media (max-height:530px) and (orientation:landscape) {
+  .inn-wardrobe .guise-grid { width:min(100%,155svh - 220px); gap:5px; }
+  .inn-wardrobe .guise-name {display:none}
+  .modal-content.inn-wardrobe .modal-body { padding:9px 14px; }
+}
+@media (max-width:610px) and (orientation:portrait) {
+  .modal-content.inn-wardrobe .modal-body { grid-template-columns:1fr; gap:12px; padding:12px; }
+  .inn-wardrobe .guise-grid { width:min(100%, 50svh); }
+  .inn-wardrobe .guise-name { display:none }
+  .guise-print {height:clamp(132px,39svh,320px);}
+}

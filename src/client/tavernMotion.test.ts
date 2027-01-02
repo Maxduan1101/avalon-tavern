@@ -64,7 +64,7 @@ describe("continuous joystick", () => {
 });
 
 describe("3D movement input and packets", () => {
-  function setup(frameMs = 16) {
+  function setup(frameMs = 16, allowWalking = true) {
     vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
     vi.stubGlobal("window", Object.assign(new EventTarget(), {
       setTimeout, clearTimeout, innerWidth: 600,
@@ -85,7 +85,7 @@ describe("3D movement input and packets", () => {
     const roster = [{ id: "me", name: "me", position: 0, connected: true, ready: true, isHost: false }];
     const view = { live: true, yaw: 0, heading: Math.PI, seat: () => toUnit(TABLE.seat, 0), mode: "seat",
       pinching: false, releasePointer: vi.fn(), tap: vi.fn() };
-    const connect = () => { motion.sync("me", roster); motion.world = view; };
+    const connect = () => { motion.sync("me", roster); motion.world = view; if (allowWalking) motion.enableWalking(); };
     connect();
     const key = (code: string, type = "keydown") =>
       window.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { code }));
@@ -113,6 +113,24 @@ describe("3D movement input and packets", () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("requires an explicit departure and locks the chair again on return", () => {
+    const {motion,key,packets}=setup(16,false);
+    key("KeyW");
+    key("ArrowRight");
+    key("Space");
+    motion.jump();
+    motion.push(1,0);
+    motion.roamTo(4,4);
+    vi.advanceTimersByTime(200);
+    expect(motion.roaming).toBe(false);
+    expect(packets).toHaveLength(0);
+    motion.stand();
+    expect(motion.roaming).toBe(true);
+    motion.sit();
+    motion.roamTo(5,0);
+    expect(motion.roaming).toBe(false);
   });
 
   it("jumps from a chair and then from rest without a movement key", () => {
@@ -333,6 +351,9 @@ describe("3D movement input and packets", () => {
     motion.receive({ x: 0, y: 0, seated: true, jump: false, playerId: "me" });
     expect(motion.localPose).toBeUndefined();
     motion.receive({ x: .7, y: .4, seated: false, jump: false, playerId: "peer" });
+    motion.push(.5, 0);
+    expect(motion.roaming).toBe(false);
+    motion.stand();
     motion.push(.5, 0);
     motion.setRules({ seated: true, free: false });
     expect(motion.pose("peer")?.position).toBeUndefined();

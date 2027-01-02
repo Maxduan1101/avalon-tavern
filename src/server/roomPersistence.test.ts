@@ -94,7 +94,10 @@ describe("Private transactional room storage", () => {
     const legacy = (avatar: unknown) => ({
       ...snapshot, players: [{ ...snapshot.players[0], avatar }, ...snapshot.players.slice(1)],
     });
-    for (const avatar of ["pig", "frog", "cat", "fox", "panda", "rabbit", "shark", "owl", "dog", "goat", "twin"]) {
+    for (const avatar of ["pig", "fox", "rabbit", "shark", "dog", "goat"]) {
+      expect(roomSnapshotSchema.parse(legacy(avatar)).players[0]).toEqual({ ...snapshot.players[0], avatar });
+    }
+    for (const avatar of ["frog", "cat", "panda", "owl", "twin", "forest", "frost", "cloud", "peony", "nocturne", "bubble", "honey"]) {
       expect(roomSnapshotSchema.parse(legacy(avatar)).players[0])
         .toEqual({ ...snapshot.players[0], avatar: avatar === "twin" ? "penguin" : "moss" });
     }

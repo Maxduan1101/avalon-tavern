@@ -1,7 +1,7 @@
 import * as T from "three";
 import { TABLE } from "../../shared/floorPlan";
 import { ROLE_DEFS, type RoleKey, type ServantVariant } from "../../shared/game";
-import type { Avatar } from "../../shared/tavern";
+import { isAnimal, type Avatar } from "../../shared/tavern";
 import { rolePortraitCell } from "../portraits";
 
 export const WIDTH = .54, LENGTH = .79, ROWS = 48, COLS = 8;
@@ -252,7 +252,8 @@ export class IdentityCard {
 function makeGrip(avatar: Avatar) {
   const hand = new T.Group();
   const wing = avatar === "penguin";
-  const color = wing ? 0x42557c : avatar === "moss" ? 0x362e35 : avatar === "snowcat" ? 0xfff5e5 : avatar === "rose" || avatar === "blush" ? 0xffdfce : 0xffc6a6;
+  const coats = { pig:0xd98670, fox:0xd36630, dog:0x51332a, goat:0x58342b, rabbit:0xf5e2da, shark:0x9b8383 };
+  const color = isAnimal(avatar) ? coats[avatar] : wing ? 0x42557c : avatar === "moss" ? 0x362e35 : avatar === "snowcat" ? 0xfff5e5 : avatar === "rose" || avatar === "blush" ? 0xffdfce : 0xffc6a6;
   const mat = new T.MeshStandardMaterial({color,roughness:.83});
   const shape = new T.SphereGeometry(1,18,12);
   function finger(x:number,y:number,z:number,w:number,h:number,d:number) {
@@ -264,7 +265,7 @@ function makeGrip(avatar: Avatar) {
   finger(.042,-.038,.005,.108,.038,.051).rotation.y=-.2;
   finger(.046,.046,-.011,.119,.045,.055);
   if (!wing) finger(.086,.058,-.086,.103,.043,.045);
-  const cloth = { moss:0x26342a, snowcat:0xe1dede, kid:0x385081, phone:0xf0ede5, bun:0xffc6a6, rose:0xfffbf5, blush:0xfffaf6, ice:0xe1dede, penguin:color };
+  const cloth = { ...coats, moss:0x26342a, snowcat:0xe1dede, kid:0x385081, phone:0xf0ede5, bun:0xffc6a6, rose:0xfffbf5, blush:0xfffaf6, ice:0xe1dede, penguin:color };
   const sleeve = new T.Mesh(shape, new T.MeshStandardMaterial({color:cloth[avatar],roughness:.79}));
   sleeve.scale.set(.132,1,.12);
   return {hand,sleeve};

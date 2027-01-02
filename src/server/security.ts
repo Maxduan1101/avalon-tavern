@@ -1,6 +1,6 @@
 import { profileSchema } from "../shared/tableProfile";
 import { MAX_TRAVEL_MS } from "../shared/walkPlan";
-import { AVATARS, GESTURES, normalizeAvatar } from "../shared/tavern";
+import { AVATARS, GESTURES, normalizeAvatar, MAX_REACH } from "../shared/tavern";
 import { sceneOpSchema } from "../shared/saloon";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RequestHandler } from "express";
@@ -117,6 +117,11 @@ const endCoord = z.int().min(-2000).max(3000);
 // Flags: 1 jumping, 2 seated. A seated pose carries no route.
 const walkFlags = [0, 1, 2, 3];
 const schemas: Record<string, z.ZodType> = {
+  h: z.strictObject({
+    x: z.number(), y: z.number().min(-.58).max(2.1), z: z.number(),
+    yaw: z.number().min(-1.56).max(1.56), pitch: z.number().min(-1.2).max(1.2),
+    wave: coordinate, mouth: coordinate,
+  }).refine(p => Math.hypot(p.x,p.y,p.z) <= MAX_REACH + .002),
   m: z.union([
     z.tuple([startCoord, startCoord, z.literal(walkFlags)]),
     z.tuple([startCoord, startCoord, z.literal(walkFlags.filter(flag => !(flag & 2))),
@@ -174,7 +179,7 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
     const ack = packet.at(-1);
     const reject = (error: string, code?: string) => { if (typeof ack === "function") ack({ ok: false, error, ...(code ? { code } : {}) }); };
     // Ten friends can share one address. Moving must never exhaust their voting budget.
-    const moving = event === "player:move" || event === "m";
+    const moving = event === "player:move" || event === "m" || event === "h";
     const limits = moving ? shared?.moves : shared;
     const overBudget = !(moving ? moves : traffic).take("socket") ||
       (limits && (!limits.global.take("events") || !limits.addresses.take(address))) ||
@@ -193,11 +198,11 @@ export function protectGameEvents(socket: Socket, address: string, roomAttempts:
       return;
     }
     const parsed = validateEvent(event, payload);
-    if ((event === "m" || event === "g") &&
+    if ((event === "m" || event === "h" || event === "g") &&
         (!socket.data.lean || !socket.data.playerId || !socket.data.roomCode || packet.length !== (typeof ack === "function" ? 3 : 2))) {
       reject("请先恢复当前玩家会话。"); return;
     }
-    if (!parsed || (event !== "m" && typeof ack !== "function") || (event === "s" && packet.length !== 3)) {
+    if (!parsed || (event !== "m" && event !== "h" && typeof ack !== "function") || (event === "s" && packet.length !== 3)) {
       reject("请求格式不正确。"); return;
     }
     if (["room:create", "room:join"].includes(event)) {

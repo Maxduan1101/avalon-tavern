@@ -203,6 +203,22 @@ export function renderRoundTable(context: GameViewContext, myId: string, timer =
   return `
     <div class="inn-stage" data-player-count="${count}" data-render-key="round-table" aria-label="圆桌座位">
       ${sideControls ? "" : serving}
+      <div class="inn-camera" aria-label="座位操作">
+        <button type="button" data-camera="reset" title="恢复座位视角（R）">${icon("orbit",16)}复位</button>
+        <button type="button" data-neck="menu" aria-expanded="false" hidden>${icon("dice",16)}动作</button>
+      </div>
+      <div class="look-lock" aria-hidden="true"><i></i><span>自由环视　<kbd>Esc</kbd> 释放鼠标</span></div>
+      <div class="head-pad" hidden aria-label="座位动作" role="group">
+        <button data-neck="KeyW">伸头 <kbd>W</kbd></button><button data-neck="KeyS">缩短 <kbd>S</kbd></button>
+        <button data-neck="KeyR">收回 <kbd>R</kbd></button>
+        <button data-neck="Digit1">举手 <kbd>1</kbd></button><button data-neck="Digit2">摇头 <kbd>2</kbd></button>
+        <button data-neck="Digit3">点头 <kbd>3</kbd></button>
+        <button data-neck="Digit4">挑衅 <kbd>4</kbd></button><button data-neck="ArrowUp">上移 ↑</button>
+        <button data-neck="KeyO">张嘴 <kbd>O</kbd></button>
+        <button data-neck="ArrowLeft">左移 ←</button><button data-neck="ArrowDown">下移 ↓</button>
+        <button data-neck="ArrowRight">右移 →</button>
+        <button data-neck="KeyV">锁定鼠标 V · Esc 退出</button>
+      </div>
       <div class="inn-felt"></div>
       <div class="inn-center">
         <div class="table-phase" role="status">${state.recovery ? "等待重连" : phases[state.phase]}</div>

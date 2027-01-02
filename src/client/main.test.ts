@@ -171,12 +171,12 @@ describe("Tavern room entrance", () => {
     expect(selected()).toEqual(["moss", "moss", "moss"]);
   });
 
-  it("shows the nine costumes in atlas order and restores a retired selection as the penguin", async () => {
+  it("shows the nine house costumes followed by six animal guests and restores a retired selection as the penguin", async () => {
     const key = "avalon-tavern-avatar";
     storage.set(key, "twin");
     const { tavernFoyer } = await import("./tavernEntry");
     const html = tavernFoyer({ name: "", roomCode: "" }, true, false, false);
-    expect([...html.matchAll(/data-avatar="([^"]+)"/g)].map(m => m[1])).toEqual(["moss", "kid", "phone", "bun", "ice", "penguin", "snowcat", "rose", "blush"]);
+    expect([...html.matchAll(/data-avatar="([^"]+)"/g)].map(m => m[1])).toEqual(["moss", "kid", "phone", "bun", "ice", "penguin", "snowcat", "rose", "blush", "pig", "fox", "dog", "goat", "rabbit", "shark"]);
     expect(html).toMatch(/data-avatar="penguin"[^>]*aria-label="雪团企鹅"[^>]*aria-pressed="true"/);
     expect(html).toMatch(/data-avatar="snowcat"[^>]*aria-label="奶盖白猫"[^>]*aria-pressed="false"/);
     expect(html).toMatch(/data-avatar="rose"[^>]*aria-label="蔷薇"[^>]*aria-pressed="false"/);

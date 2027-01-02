@@ -284,7 +284,7 @@ describe("Lean socket protocol", () => {
     expect(frames).toEqual([snapshot(auth)]);
     const peer = authFrom(await emitAck(guest, "room:join", { roomCode: auth.roomCode, name: "Guest", avatar: "pig" }));
     expect(guestFrames).toEqual([snapshot(peer)]);
-    expect(guestFrames[0]).toMatchObject({ room: { players: [{ avatar: "ice" }, { avatar: "moss" }] } });
+    expect(guestFrames[0]).toMatchObject({ room: { players: [{ avatar: "ice" }, { avatar: "pig" }] } });
     expect(await emitAck(guest, "player:avatar", { ...peer, avatar: "twin" })).toEqual({ ok: true });
     expect(await emitAck(guest, "player:setReady", { ...peer, ready: true })).toEqual({ ok: true });
     const expected = snapshot(auth);

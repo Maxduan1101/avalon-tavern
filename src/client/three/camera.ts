@@ -1,3 +1,4 @@
+import type { HeadPose } from "../../shared/tavern";
 import * as T from "three";
 import { CARD_RADIUS } from "./identityCard";
 import type { Fixture } from "../../shared/fixtures";
@@ -35,6 +36,17 @@ export class View {
   private lift = 0;
   private liftTarget = 0;
   private lookYaw = 0;
+  private seatClearance = 0;
+  head?: HeadPose;
+  canLook?: () => boolean;
+  canWalk?: () => boolean;
+  private freeCursor = false;
+  get gaze() { return { yaw: this.lookYaw, pitch: this.lookPitch }; }
+  turn(dx: number, dy: number) {
+    this.lookYaw -= dx * 3.15 / this.width;
+    this.lookPitch = clamp(this.lookPitch + dy * 1.65 / this.height, -.97, .89);
+  }
+
   private lookPitch = 0;
   private orbit = 0;
   private orbitPitch = 0;
@@ -164,6 +176,29 @@ export class View {
     else if (this.mode === "aim") { this.aimAz = 0; this.aimEl = 0; }
   }
 
+  get looking() { return !!this.stage && (document.pointerLockElement === this.stage || this.freeCursor); }
+
+  releaseLook() {
+    this.freeCursor = false;
+    if (this.stage && document.pointerLockElement === this.stage) document.exitPointerLock();
+    this.stage?.removeAttribute("data-looking");
+  }
+
+  lockLook() {
+    const stage=this.stage;
+    if (!stage || this.mode !== "seat" || !this.canLook?.()) return;
+    if (this.looking) return;
+    const fallback=()=>{
+      if (this.stage===stage && this.canLook?.() && this.mode==="seat" && !document.pointerLockElement) {
+        this.freeCursor = true;
+        stage.dataset.looking="fallback";
+      }
+    };
+    if (!stage.requestPointerLock) return fallback();
+    try { Promise.resolve(stage.requestPointerLock()).catch(fallback); }
+    catch { fallback(); }
+  }
+
   bind(stage: HTMLElement) {
     if (stage === this.stage) {
       this.button = stage.closest(".inn-play")?.querySelector("[data-camera=follow]") ?? null;
@@ -183,8 +218,31 @@ export class View {
         this.drag = false;
         return;
       }
+      if ((event.target as Element).closest("[data-camera=reset]")) this.reset();
       if ((event.target as Element).closest("[data-camera=follow]")) this.raise(!this.raised);
     }, { capture: true, signal });
+    // The WebGL background extends into the margins outside the seat labels.
+    // A click there should feel identical to a click in the centre.
+    play?.addEventListener("pointerup",event=>{
+      if (event.target === play && event.pointerType === "mouse" && event.button===0 &&
+          !this.fingers.size && !this.canWalk?.()) this.lockLook();
+    },{signal});
+    document.addEventListener("mousemove", event => {
+      if (this.looking && this.mode === "seat" && this.canLook?.()) this.turn(event.movementX,event.movementY);
+    }, { signal });
+    document.addEventListener("pointerlockchange",()=>{
+      this.freeCursor=false;
+      if (document.pointerLockElement===stage && this.canLook?.() && this.mode==="seat") stage.dataset.looking="locked";
+      else this.releaseLook();
+    },{signal});
+    window.addEventListener("blur",()=>this.releaseLook(),{signal});
+    window.addEventListener("keydown",e=>{if (e.code==="Escape") this.releaseLook();},{signal});
+    document.addEventListener("pointerlockerror",()=>{
+      if (this.mode==="seat" && this.canLook?.() && !document.pointerLockElement) {
+        this.freeCursor=true;
+        stage.dataset.looking="fallback";
+      }
+    }, {signal});
     stage.addEventListener("wheel", event => {
       if (this.dealing || this.peek > 0 || this.mode === "aim" || this.mode === "mix") return;
       event.preventDefault();
@@ -202,7 +260,7 @@ export class View {
       }
     }, { passive: false, signal });
     stage.addEventListener("pointerdown", event => {
-      if (this.dealing || this.peek > 0 || event.button !== 0 || (event.target as Element).closest("button,[data-table-hit]")) return;
+      if (this.looking || this.dealing || this.peek > 0 || event.button !== 0 || (event.target as Element).closest("button,[data-table-hit]")) return;
       const point = new T.Vector2(event.clientX, event.clientY);
       if (!this.fingers.size) { this.drag = false; this.origin.copy(point); }
       else this.drag = true;
@@ -235,8 +293,7 @@ export class View {
       } else if (this.mode === "aim") {
         this.onAimDrag?.(dx / this.width, dy / this.height);
       } else if (this.mode === "seat") {
-        this.lookYaw -= dx * 3.15 / this.width;
-        this.lookPitch = clamp(this.lookPitch + dy * 1.4 / this.height, -.48, .69);
+        this.turn(dx,dy);
       } else if (this.mode === "overview") {
         this.yaw -= dx * 3.4 / this.width;
         this.pitch = clamp(this.pitch + dy * 1.2 / this.height, .76, 1.35);
@@ -254,7 +311,7 @@ export class View {
 
       if (this.drag || this.fingers.size || !stage.contains(event.target as Element)) return;
       if ((event.target as Element).closest(".player-card[role=button],button,[data-table-hit]")) return;
-      this.tap(event.clientX, event.clientY);
+      this.tap(event.clientX, event.clientY, event.pointerType === "mouse");
     }, { signal });
     window.addEventListener("pointercancel", event => this.releasePointer(event.pointerId), { signal });
     window.addEventListener("lostpointercapture", event => {
@@ -271,8 +328,12 @@ export class View {
   }
 
   /** Both sides of the stage use the same item picking and tap-to-walk rules. */
-  tap(clientX: number, clientY: number) {
-    if (this.onTap?.(clientX, clientY)) return;
+  tap(clientX: number, clientY: number, mouse = false) {
+    if (this.looking || this.onTap?.(clientX, clientY)) return;
+    if (!this.canWalk?.()) {
+      if (mouse && this.mode==="seat") this.lockLook();
+      return;
+    }
     if (this.mode !== "seat" && this.mode !== "overview" && this.mode !== "follow") return;
     const ndc = this.ndc(clientX, clientY);
     ray.setFromCamera(ndc, this.camera);
@@ -322,10 +383,25 @@ export class View {
     if (Math.abs(this.liftTarget - this.lift) < .002) this.lift = this.liftTarget;
     // Frame the actual play area. A portrait screen needs extra horizontal room.
     const crowd = clamp((this.seatCount - 6) / 4, 0, 1);
-    // Keep the eye just inside the chair. The nearest pair sit in peripheral
-    // vision at a full table, so give them headroom without craning overhead.
-    const eyeHeight = EYE + crowd * .16;
-    const chairPitch = this.mission ? .665 : this.ballot ? .71 : PITCH_SEAT + crowd * .032;
+    // Keep the upstream card/ballot lenses intact, with extra clearance
+    // around the broad shoulders of animal guests during conversation.
+    const head = this.head;
+    const reach = head && !this.mission && !this.ballot && !this.dealing
+      ? T.MathUtils.smoothstep(Math.hypot(head.x,head.y,head.z),0,1.32) * (1-this.peek) : 0;
+    const wideSeat = head && !this.mission && !this.ballot && !this.drafting && !this.dealing ? 1 : 0;
+    this.seatClearance = this.reduced ? wideSeat : T.MathUtils.damp(this.seatClearance,wideSeat,13,dt);
+    const extra = this.seatClearance*(1-this.peek);
+    const eyeHeight = EYE + crowd*.16 + extra*(.25+1.20*crowd);
+    const seatDistance = SEAT_DISTANCE + extra*(1.42+.81*crowd);
+    const fromChair = (a:number, radius:number, y:number) => {
+      const eye = new T.Vector3(Math.sin(a)*radius,y,-Math.cos(a)*radius);
+      if (head && reach) {
+        const nose = new T.Vector3(head.x,2.12+head.y,head.z-TABLE.seat);
+        eye.lerp(nose.applyAxisAngle(new T.Vector3(0,1,0),-a),reach);
+      }
+      return eye;
+    };
+    const chairPitch = this.mission ? .665 : this.ballot ? .71 : (PITCH_SEAT + crowd * .032 + extra*(.012+.148*crowd))*(1-reach);
     const close = Math.min(this.width * .81, this.height * .90, fullHeight * .69);
     const atTable = this.mode === "seat" || this.mode === "overview";
     const peripheral = atTable && this.seatCount === 5 && this.width > this.height ?
@@ -381,7 +457,7 @@ export class View {
     } else if (this.raisable() && (this.liftTarget > 0 || this.lift > .001)) {
       // Blend from the chair to a high orbit over the table.
       const a = 2 * pi * this.seatIndex / this.seatCount;
-      const seatEye = new T.Vector3(Math.sin(a) * SEAT_DISTANCE, eyeHeight, -Math.cos(a) * SEAT_DISTANCE);
+      const seatEye = fromChair(a,seatDistance,eyeHeight);
       const turn = this.overheadYaw;
       const dist = this.drafting ? T.MathUtils.lerp(10.35,17.7,this.wide) : 14.7 + this.wide * 3;
       const high = new T.Vector3(Math.sin(turn) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(turn) * Math.cos(this.pitch)).multiplyScalar(dist);
@@ -402,9 +478,9 @@ export class View {
       const a = 2 * pi * this.seatIndex / this.seatCount;
       // Pitch first, then let the shoulders follow. The card remains on the
       // same radial line through the chair even when coming from a side glance.
-      const radius = (this.mission ? 3.66 : SEAT_DISTANCE) - .625 * lean * lean - .16*this.bowed;
+      const radius = (this.mission ? 3.66 : seatDistance) - .625 * lean * lean - .16*this.bowed;
       const height = T.MathUtils.lerp(this.mission ? TABLE.top+.83 : eyeHeight - .21*this.bowed, TABLE.top + .668, lean);
-      const eye = new T.Vector3(Math.sin(a) * radius, height, -Math.cos(a) * radius);
+      const eye = fromChair(a,radius,height);
       const yaw = this.seatYaw + Math.atan2(Math.sin(this.lookYaw),Math.cos(this.lookYaw)) * (1-lean);
       const pitch = T.MathUtils.lerp(T.MathUtils.lerp(chairPitch + this.lookPitch,.85,this.bowed),
         Math.atan2(height - TABLE.top - .196, radius - CARD_RADIUS), lean);
@@ -474,6 +550,7 @@ export class View {
   }
 
   dispose() {
+    this.releaseLook();
     this.abort.abort();
     this.fingers.clear();
     this.stage = undefined;

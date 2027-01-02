@@ -1,6 +1,6 @@
 import * as T from "three";
 import { TABLE } from "../../shared/floorPlan";
-import type { Avatar, Gesture } from "../../shared/tavern";
+import type { HouseAvatar as Avatar, Gesture, HeadPose } from "../../shared/tavern";
 import { makeHead } from "./heads";
 import { blushBody } from "./blush";
 import { bindBlush } from "./blushRig";
@@ -13,6 +13,7 @@ import { fumoBody } from "./fumo";
 import { penguinBody, penguinTail } from "./penguin";
 import { snowcatBody, snowcatTail } from "./snowcat";
 import { herbBasket, mossBody, mossTail } from "./moss";
+import { CostumeNeck } from "./neck";
 import { batch } from "./batch";
 
 // Half-widths in world units including idle sway and the projecting brim or ears.
@@ -166,6 +167,13 @@ export class Actor {
   carrying = false;
   sip = 0;
   /** Track the mitten in world space, keeping the glass upright as the wrist rotates. */
+  aiming = 0;
+  private reach = new T.Vector3();
+  private gaze = new T.Vector2();
+  private extension?: CostumeNeck;
+  holdGun(position:T.Vector3) {
+    return this.limbs[1].paw.localToWorld(position.set(0,-.36,.12));
+  }
   grip(position: T.Vector3) {
     const paw = this.limbs[1].paw;
     return paw.localToWorld(position.set(0,-.426,this.penguin ? .037 : .086));
@@ -287,7 +295,7 @@ export class Actor {
     this.style = style;
   }
 
-  animate(now:number,dt:number,idx:number,seated:boolean,yaw:number,speed:number,jump:number,interest:number) {
+  animate(now:number,dt:number,idx:number,seated:boolean,yaw:number,speed:number,jump:number,interest:number,headPose?:HeadPose,local=false) {
     const t=now*.001, phase=t*2.6+idx*2.7, age=(now-this.started)*.001;
     for (const key of Object.keys(this.pose) as TablePose[]) {
       if (key === "drink" && !this.style) {
@@ -298,7 +306,7 @@ export class Actor {
       const want = this.style === key ? 1 : 0;
       this.pose[key] += (want - this.pose[key]) * (1 - Math.exp(-dt * 7));
     }
-    const mannerBow = this.pose.bow, mannerCard = this.pose.card, mannerDrink = this.pose.drink, mannerGun = this.pose.gun, mannerSlump = this.pose.slump;
+    const mannerBow = this.pose.bow, mannerCard = this.pose.card, mannerDrink = this.pose.drink, mannerGun = Math.max(this.pose.gun,this.aiming), mannerSlump = this.pose.slump;
     const active=Math.max(0, Math.min(1,age*6,(1.48-age)*5));
     const gas=this.action==="fart"?active:0;
     const toss=this.action==="dice"?active:0;
@@ -328,7 +336,7 @@ export class Actor {
     // When left alone the cat gradually nods off. A gesture, selection, or table cue
     // wakes it immediately. Each copy keeps its own timer, even with a shared outfit.
     if (this.snowcat) {
-      const awake = run > .01 || jump > 0 || active > 0 || interest > 0 || this.style || this.carrying;
+      const awake = (headPose && (headPose.wave || headPose.mouth || headPose.yaw || headPose.pitch || headPose.x || headPose.y || headPose.z)) || run > .01 || jump > 0 || active > 0 || interest > 0 || this.style || this.carrying;
       this.quiet = awake ? 0 : this.quiet + dt;
       const rest = this.quiet % (13 + idx*.31);
       const nap = T.MathUtils.smoothstep(rest,4.1,5.8) - T.MathUtils.smoothstep(rest,8.2,9.2);
@@ -354,7 +362,7 @@ export class Actor {
     const plush=this.plush;
     const size=this.headScale*(1-(1-this.fit)*sit);
     this.head.scale.setScalar(size);
-    this.head.position.y=this.headHeight-(this.headScale-size)*.52;
+    this.head.position.set(0,this.headHeight-(this.headScale-size)*.52,.015);
     // At a full table, tuck the ears in to clear the next chair.
     const room = this.napSpace;
     if (this.snowcat) {
@@ -372,6 +380,27 @@ export class Actor {
     );
     const blink=Math.abs(((t+.67*idx)%(3.9+.23*(idx%5)))-.8);
     const wink=!this.blushRig && (jump>.48 || toss>.74);
+    // Offset only the head. Convert the chair-space displacement to the
+    // chest frame after the idle animation so clothes and feet stay put.
+    const response = !headPose || local ? 1 : 1 - Math.exp(-dt*18);
+    const stretch = this.reach;
+    stretch.x += ((headPose?.x ?? 0)-stretch.x)*response;
+    stretch.y += ((headPose?.y ?? 0)-stretch.y)*response;
+    stretch.z += ((headPose?.z ?? 0)-stretch.z)*response;
+    this.gaze.x += ((headPose?.yaw ?? 0)-this.gaze.x)*response;
+    this.gaze.y += ((headPose?.pitch ?? 0)-this.gaze.y)*response;
+    this.head.rotation.y += this.gaze.x;
+    this.head.rotation.x += this.gaze.y;
+    this.head.scale.y *= 1 + .095*(headPose?.mouth ?? 0);
+    const length=stretch.length();
+    if (this.extension) this.extension.visible=length>.005;
+    if (length>.005) {
+      if (!this.extension) {
+        this.extension = new CostumeNeck(this.head.name as Avatar);
+        this.root.add(this.extension);
+      }
+      this.head.position.add(stretch.clone().applyQuaternion(this.chest.quaternion.clone().invert()));
+    }
     const relaxed=!classic && (mannerDrink>.66 || mannerSlump>.6 || mannerBow>.32);
     const stow=Math.max(mannerCard,mannerGun,mannerBow,mannerSlump);
     if (this.basket) this.basket.visible = !seated && !this.style && !toss;
@@ -635,6 +664,7 @@ export class Actor {
         .applyQuaternion(this.chest.quaternion).add(this.chest.position);
       this.basket.rotation.set(.21*pass*drive+.23*rise,.12+.05*Math.sin(phase),-.071+.08*step*drive);
     }
+    if (this.extension?.visible) this.extension.follow(this.chest,this.head,length,dt);
     this.blushRig?.follow(phase,run,jump,relaxed ? 0 : blink);
     if (this.walk) {
       const hand=this.limbs[0].paw;
@@ -643,6 +673,10 @@ export class Actor {
       this.walk.animate(hand,t,dt,idx,run,seated);
     }
     this.tail.visible=!seated;
+    if (headPose?.wave && !this.carrying && !stow) {
+      const {arm}=this.limbs[0];
+      arm.rotation.z=T.MathUtils.lerp(arm.rotation.z,2.62+.19*Math.sin(t*15),headPose.wave);
+    }
     this.tail.position.y=(penguin ? .459 : .862)+hips;
     this.tail.rotation.set(.14*Math.sin(phase*1.85)+.25*jump-.12*impact,
       (.42*Math.sin(phase*1.74)+.38*drive*step)*(1-.81*nap),0);
@@ -657,6 +691,8 @@ export class Actor {
   }
 
   dispose() {
+    this.extension?.geometry.dispose();
+    this.extension?.material.dispose();
     this.blushRig?.dispose();
     this.walk?.dispose();
     for(const p of this.bubbles) p.material.dispose();

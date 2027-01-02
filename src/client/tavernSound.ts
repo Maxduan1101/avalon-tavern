@@ -1,6 +1,6 @@
 import type { Direction } from "./bartender";
 
-export type TavernAction = "shuffle" | "collect" | "card" | "jump" | "land" | "step" | "fart" | "dice" | "pick" | "pour" | "clink" | "open" | "close" | "switch";
+export type TavernAction = "shuffle" | "collect" | "card" | "jump" | "land" | "step" | "fart" | "dice" | "pick" | "pour" | "clink" | "open" | "close" | "switch" | "deal" | "cock" | "shot";
 type Surface = "wood" | "felt" | "crate";
 export interface TavernSoundOptions {
   gain?: number;
@@ -21,6 +21,7 @@ const levels: Record<TavernAction, [number, number, number]> = {
   open: [.86, .12, .014], close: [.58, .15, .023], switch: [.23, .14, .018],
   step: [.21, .14, .022], land: [.29, .31, .047], jump: [.26, .24, .04],
   fart: [.72, .24, .048], dice: [1.15, .28, .029],
+  deal: [.34,.13,.018], cock: [.27,.18,.026], shot: [.75,.34,.049],
   pick: [.17, .085, .013], pour: [.59, .115, .019], clink: [.35, .083, .011],
 };
 
@@ -132,6 +133,26 @@ function renderClip(ctx: BaseAudioContext, action: TavernAction, surface: Surfac
       brush(.005, .084, 750, 2900, .84, .31);
       brush(.028, .214, 340, 1110, 1, .35);
       brush(.065, .147, 2200, 4000, .22, .36);
+      break;
+    case "deal":
+      // Felt friction, then a light snap as the card clears the thumb.
+      brush(0,.16,680,3100,.5,.46);
+      brush(.127,.178,5100,1700,.69,.22);
+      knock(.19,533*pitch,.056,.29,.13);
+      break;
+    case "cock":
+      for (const at of [0,.048,.164]) {
+        brush(at,.04,4600,1800,.42);
+        knock(at,at===.164 ? 701:1050,.051,.69,.1);
+        knock(at+.004,2401*pitch,.066,.28,.01);
+      }
+      break;
+    case "shot":
+      brush(0,.071,6600,1170,1.5,.016);
+      knock(.002,84*pitch,.275,1.32,1.12);
+      brush(.009,.31,2200,195,1.04,.05);
+      brush(.104,.53,1100,200,.22,.065);
+      knock(.118,140*pitch,.26,.2,.36);
       break;
     case "pick":
       // The base slides on the shelf before the heavy glass lifts free.

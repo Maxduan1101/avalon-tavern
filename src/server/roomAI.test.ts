@@ -77,12 +77,12 @@ describe("Tavern NPC seats", () => {
     expect(room.phase).not.toBe("vote");
   });
 
-  it("fills ten seats using all costumes before repeating any", () => {
+  it("fills all ten seats with unique costumes from the combined roster", () => {
     const { auth, room } = newTable(true, 10);
     manager.addAIPlayers(...auth, 9);
     const outfits = room.players.map(p => p.avatar);
-    expect(new Set(outfits.slice(0, AVATARS.length))).toEqual(new Set(AVATARS));
-    expect(AVATARS.map(id => outfits.filter(avatar => avatar === id).length).sort()).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 2]);
+    expect(new Set(outfits).size).toBe(10);
+    for(const id of outfits) expect(AVATARS).toContain(id);
   });
 
   it.each([true, false])("allows only the lobby host to seat or dismiss guests, rooms=%s", tavern => {

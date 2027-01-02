@@ -1,4 +1,5 @@
-import { AVATARS, avatarForSeat, type Avatar } from "../shared/tavern";
+import { animalArt, visibleOutfit } from "./animals";
+import { isAnimal, AVATARS, avatarForSeat, type Avatar } from "../shared/tavern";
 import type { RoleKey, ServantVariant } from "../shared/game";
 
 const roleCells: Record<RoleKey, number> = {
@@ -17,7 +18,9 @@ export function seatPortraitCell(position: number): number {
 }
 
 export function seatPortraitMarkup(position: number, className = "", avatar?: Avatar): string {
-  const cell = avatar ? AVATARS.indexOf(avatar) : seatPortraitCell(position);
+  const cell = AVATARS.indexOf(visibleOutfit(avatar, position));
+  const id = AVATARS[cell];
+  if (isAnimal(id)) return `<span class="portrait public-portrait inn-art animal-art ${className}" style="--animal:url(${animalArt(id)})" aria-hidden="true"></span>`;
   return `<span class="portrait public-portrait inn-art ${AVATARS[cell] === "ice" ? "fumo-art " : ""}${className}" style="--portrait-x:${(cell % 3) * 50}%;--portrait-y:${Math.floor(cell / 3) * 50}%" aria-hidden="true"></span>`;
 }
 

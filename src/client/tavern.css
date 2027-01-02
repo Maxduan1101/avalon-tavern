@@ -5,6 +5,7 @@
   color: #e5ecf1; min-height: 100svh; padding: 0; overflow-x: clip;
   background: #100c0b;
 }
+
 .game-container.inn-room::before {
   background: radial-gradient(ellipse at 50% 43%,#533523,#231717 65%,#110d10);
 }
@@ -614,4 +615,22 @@
 @media(max-width:380px),(max-height:450px) {
   .inn-room .inn-actions .action-content .btn.vote-lamp { gap:4px; padding:5px; font-size:14px; }
   .vote-lamp i { width:25px; height:25px; }
+}
+
+/* Seated gestures and walking never share active controls. */
+.inn-controls:not([data-roaming]) :is(.inn-stick,[data-move]),
+.inn-controls[data-roaming] [data-stand] { display:none !important; }
+.inn-controls:not([data-roaming]) .inn-tricks button {
+  flex-direction:row; gap:7px; height:43px; width:auto; min-width:84px; border-radius:12px;
+  border-color:#edcf934d; color:#ffe9bf; font-size:14px; background:linear-gradient(#24303afb,#101c24f5);
+  box-shadow:inset 0 1px #ffedba1c,0 5px 14px #05081255;
+}
+.inn-controls:not([data-roaming]) .inn-tricks svg { width:18px; color:#efc981; }
+.inn-controls:not([data-roaming]) .inn-tricks button:hover { border-color:#eabe7c; }
+.inn-shortcuts kbd,.look-lock kbd {
+  display:inline-block; font:600 11px/1.5 system-ui; padding:0 5px; color:#f1e4c9;
+  background:#141f29bb; border:1px solid #e4c79545; border-radius:5px; box-shadow:0 2px #0005;
+}
+@media(max-width:740px),(max-height:490px) {
+  .inn-controls:not([data-roaming]) .inn-tricks button { min-width:68px; min-height:38px; padding-inline:6px; gap:4px; font-size:12px; }
 }

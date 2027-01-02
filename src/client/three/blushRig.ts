@@ -128,6 +128,8 @@ export function bindBlush(driver:Driver,key:object){
     mesh.name=p.name;mesh.castShadow=mesh.receiveShadow=true;
     mesh.bind(skeleton,new T.Matrix4());
     mesh.boundingSphere=new T.Sphere(new T.Vector3(0,1.25,0),3.6);
+    // A head can be visible across the table even when its seat is offscreen.
+    if (p.name !== "Pleats") mesh.frustumCulled=false;
     if(p.name==="Lashes")mesh.morphTargetDictionary={Blink:0};
     if(p.name==="Pleats")mesh.morphTargetDictionary={Fold_R:0,Fold_L:1};
     rig.add(mesh);
@@ -138,6 +140,8 @@ export function bindBlush(driver:Driver,key:object){
     hips.position.y=limbs[0].leg.position.y;
     spine.position.copy(waist).applyQuaternion(chest.quaternion).add(chest.position).sub(hips.position);
     spine.quaternion.copy(chest.quaternion);
+    skull.position.copy(head.position);
+    skull.position.y -= 1.39;
     skull.quaternion.copy(head.quaternion);
     back.rotation.x=.021*Math.sin(phase)+.067*run+.085*jump;
     back.rotation.z=-head.rotation.z*.32;

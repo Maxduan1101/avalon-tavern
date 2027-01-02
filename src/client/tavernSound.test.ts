@@ -196,7 +196,7 @@ describe("TavernSound", () => {
 
   it("builds finite, level-controlled clips with a quiet tail for every action", async () => {
     await sound.toggle();
-    for (const action of ["step", "jump", "land", "fart", "dice", "pick", "pour", "clink", "open", "close", "switch"] as const) {
+    for (const action of ["step", "jump", "land", "fart", "dice", "pick", "pour", "clink", "open", "close", "switch", "deal", "cock", "shot"] as const) {
       sound.play(action);
       const samples: Float32Array = ctx.createBuffer.mock.results.at(-1)!.value.getChannelData();
       const peak = samples.reduce((value, sample) => Math.max(value, Math.abs(sample)), 0);

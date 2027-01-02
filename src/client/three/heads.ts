@@ -1,4 +1,4 @@
-import type { Avatar } from "../../shared/tavern";
+import type { HouseAvatar as Avatar } from "../../shared/tavern";
 import { blushHead } from "./blush";
 import { roseHead } from "./rose";
 import { bunHead } from "./bun";

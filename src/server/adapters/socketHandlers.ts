@@ -12,7 +12,7 @@ import type { RoomStore } from "../infrastructure/roomStore";
 import { RoomPersistence } from "../infrastructure/roomPersistence";
 import { PROTOCOL_VERSION, type CommandEvent, type GameAck } from "../../shared/protocol";
 import { GameError } from "../../shared/errors";
-import { GESTURE_COOLDOWN_MS, type Avatar, type Gesture, type TableGesture, type TableMove } from "../../shared/tavern";
+import { headAllowed, type HeadPose, GESTURE_COOLDOWN_MS, type Avatar, type Gesture, type TableGesture, type TableMove } from "../../shared/tavern";
 import type { SceneOp } from "../../shared/saloon";
 import { CommandExecutor } from "../application/commandExecutor";
 import type { CommandTransaction } from "../application/contracts";
@@ -197,6 +197,17 @@ export function attachSocketHandlers(io: Server, localUrls: string[], options: S
         const current = pos?.plan ? toWorld(along(pos.plan, Date.now())) : pos;
         const echo = roomService.saloonAct(roomCode, playerId, current, op);
         io.to(roomCode).emit("table:scene", echo);
+        return {};
+      });
+    });
+
+    // Unreliable visual updates use the movement budget, never the vote budget.
+    socket.on("h", (pose: HeadPose) => {
+      runAck(undefined, () => {
+        const { roomCode, playerId, room } = liveSeat();
+        if (headAllowed(room.phase) && !socket.data.tableMove) {
+          socket.to(roomCode).volatile.emit("table:head", { playerId, pose });
+        }
         return {};
       });
     });

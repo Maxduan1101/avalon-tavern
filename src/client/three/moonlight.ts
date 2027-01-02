@@ -48,12 +48,11 @@ export function varnishedFloor(map: T.Texture, lamp: T.IUniform<number>, windows
       uniform vec4 wallEdges;
       uniform float apertures[${windows.value.length}];
       vec2 moonWindow(vec2 p, bool side) {
-        if (side) {
-          int row = int(clamp(floor(p.y/8.+1.5),0.,2.));
-          return vec2(abs(p.y - float(row-1)*8.), apertures[2*row + (p.x<0.?1:0)]);
-        }
+        int row = int(clamp(floor(p.y/8.+1.5),0.,2.));
         int column = abs(p.x)>7.8 ? 1 : 0;
-        return vec2(abs(abs(p.x)-(5.8+4.*float(column))),apertures[p.x<0.?7-column:8+column]);
+        int index = side ? 2*row + (p.x<0.?1:0) : (p.x<0.?7-column:8+column);
+        float delta = side ? p.y - float(row-1)*8. : abs(p.x)-(5.8+4.*float(column));
+        return vec2(abs(delta),apertures[index]);
       }
     ` + shader.fragmentShader.replace("#include <roughnessmap_fragment>", `
       #include <roughnessmap_fragment>

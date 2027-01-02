@@ -32,6 +32,22 @@ it("keeps both ends of the flight in frame from every seat, including portrait",
   }
 });
 
+it("lets spectators orbit the gun holder, bullet and impact on every redraw", () => {
+  const camera = new T.PerspectiveCamera(), from = seatSpot(0, 7);
+  for (const close of [undefined, 0, 1]) {
+    const to = close === undefined ? undefined : seatSpot(3, 7);
+    shotCamera(camera, from, to, close ?? 0, 390, 844);
+    const initial = camera.position.clone();
+    const drag = () => shotCamera(camera, from, to, close ?? 0, 390, 844, { yaw: .5, pitch: .15 });
+    drag();
+    const moved = camera.position.clone();
+    expect(moved.distanceTo(initial)).toBeGreaterThan(1);
+    expect(moved.y).toBeGreaterThan(initial.y);
+    drag();
+    expect(camera.position).toEqual(moved);
+  }
+});
+
 it("advances the tracer from its own muzzle and removes it after the impact", () => {
   const trail = new ShotTrail(), camera = new T.PerspectiveCamera();
   const cast = shotCast({ gun: { holder:"a", early:false }, winnerDetails: { kind:"assassinHit", targetPlayerId:"b" }, revealedRoles:[] })!;

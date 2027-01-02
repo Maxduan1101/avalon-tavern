@@ -26,7 +26,7 @@ type Place = { x: number; z: number };
 /** Look across the chord from the clear side of the table. The line of fire
  * stays parallel to the screen, even when the viewer is one of the endpoints. */
 export function shotCamera(cam: T.PerspectiveCamera, from: Place, to: Place | undefined, close: number,
-                           width: number, height: number) {
+                           width: number, height: number, orbit = { yaw: 0, pitch: 0 }) {
   const eye = new T.Vector3();
   const start = new T.Vector3(from.x, 1.9, from.z);
   const end = to ? new T.Vector3(to.x, 1.9, to.z) : start;
@@ -43,7 +43,8 @@ export function shotCamera(cam: T.PerspectiveCamera, from: Place, to: Place | un
     centre.addScaledVector(eye, .47);
   }
   centre.y -= .34 * close;
-  const pitch = span > 0 ? lerp(.66, .39, close) : .31;
+  eye.applyAxisAngle(T.Object3D.DEFAULT_UP, orbit.yaw);
+  const pitch = clamp((span > 0 ? lerp(.66, .39, close) : .31) + orbit.pitch, .12, 1.12);
   eye.multiplyScalar(Math.cos(pitch)).y = Math.sin(pitch);
   const distance = lerp(span > 0 ? Math.max(6.4, span * 1.18) : 5.5, 4.95, close);
   cam.position.copy(centre).addScaledVector(eye, distance);

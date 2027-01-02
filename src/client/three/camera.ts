@@ -17,6 +17,7 @@ const EYE = 2.29;
 const SEAT_DISTANCE = TABLE.seat + .215;
 const PITCH_SEAT = .30;   // glancing down from your seat at the table, with the neighbours in frame
 const PITCH_TOP = .84;   // high enough to see the felt and low enough to recognise faces
+const PITCH_DRAFT = .66;
 const PITCH_FOLLOW = .27;
 
 /**
@@ -44,7 +45,7 @@ export class View {
   get gaze() { return { yaw: this.lookYaw, pitch: this.lookPitch }; }
   turn(dx: number, dy: number) {
     this.lookYaw -= dx * 3.15 / this.width;
-    this.lookPitch = clamp(this.lookPitch + dy * 1.65 / this.height, -.97, .89);
+    this.lookPitch = clamp(this.lookPitch + dy * 1.65 / this.height, this.drafting ? -.28 : -.97, .89);
   }
 
   private lookPitch = 0;
@@ -110,6 +111,28 @@ export class View {
     return this.yaw + this.wide * Math.atan2(Math.sin(turn), Math.cos(turn));
   }
 
+  // Shot framing is recomputed each frame. Add the viewer's orbit to that frame.
+  get shotOrbit() { return { yaw: this.yaw - this.seatYaw, pitch: this.pitch - PITCH_TOP }; }
+
+  turnOverview(dx: number, dy: number) {
+    this.yaw -= dx * 3.4 / this.width;
+    const pitch = this.pitch + dy * 1.2 / this.height;
+    this.pitch = this.drafting ? clamp(pitch, .51, .81) : clamp(pitch, .6, 1.35);
+  }
+
+  private zoomTo(amount: number) {
+    // The wide room tour hides the pieces and nameplates. Keep them in reach during a draft.
+    const zoom = clamp(amount, 0, this.drafting ? 1 : 2);
+    if (zoom && !this.liftTarget) {
+      this.pitch = this.drafting ? PITCH_DRAFT : PITCH_TOP;
+      this.yaw = this.seatYaw + this.lookYaw;
+    }
+    this.liftTarget = Math.min(zoom, 1);
+    this.wideTarget = Math.max(zoom - 1, 0);
+    this.mode = zoom > 0 ? "overview" : "seat";
+    this.sync();
+  }
+
   /** Own chair position in floor-square coordinates (the server's seat). */
   seat() {
     const spot = seatSpot(this.seatIndex, this.seatCount);
@@ -166,7 +189,12 @@ export class View {
     this.wideTarget = 0;
     this.liftTarget = up ? 1 : 0;
     this.mode = up ? "overview" : "seat";
-    if (up) { this.pitch = this.drafting ? 1.17 : PITCH_TOP; this.yaw = this.seatYaw; this.lookYaw = 0; }
+    if (up) {
+      this.pitch = this.drafting ? PITCH_DRAFT : PITCH_TOP;
+      this.yaw = this.seatYaw;
+      this.lookYaw = this.lookPitch = 0;
+      this.wide = 0;
+    }
     this.sync();
   }
 
@@ -248,13 +276,8 @@ export class View {
       event.preventDefault();
       if (this.mode === "seat" || this.mode === "overview") {
         // Scrolling up zooms in toward the chair, scrolling down pulls back to the whole table.
-        const closer = event.deltaY < 0;
-        const zoom = clamp(this.liftTarget + this.wideTarget + (closer ? -.5 : .5), 0, 2);
-        this.liftTarget = Math.min(zoom, 1);
-        this.wideTarget = Math.max(zoom - 1, 0);
-        this.mode = this.liftTarget > 0 ? "overview" : "seat";
-        if (!closer && this.mode === "overview") { this.pitch = PITCH_TOP; if (!this.lookYaw) this.yaw = this.seatYaw; }
-        this.sync();
+        if (!event.deltaY || stage.hasAttribute("data-shot")) return;
+        this.zoomTo(this.liftTarget + this.wideTarget + (event.deltaY < 0 ? -.5 : .5));
       } else if (this.mode === "follow") {
         this.orbitPitch = clamp(this.orbitPitch + event.deltaY * .0012, -.3, .5);
       }
@@ -285,18 +308,14 @@ export class View {
         const scale = old.distanceTo(other) / Math.max(1, next.distanceTo(other));
         if (this.raisable()) {
           const zoom = clamp(this.liftTarget + this.wideTarget + (scale - 1) * 2.2, 0, this.pinchLimit);
-          this.liftTarget = Math.min(zoom, 1);
-          this.wideTarget = Math.max(zoom - 1, 0);
-          this.mode = this.liftTarget > 0 ? "overview" : "seat";
-          this.sync();
+          if (!stage.hasAttribute("data-shot")) this.zoomTo(zoom);
         } else if (this.mode === "follow") this.orbitPitch = clamp(this.orbitPitch + (scale - 1) * 1.4, -.3, .5);
       } else if (this.mode === "aim") {
         this.onAimDrag?.(dx / this.width, dy / this.height);
       } else if (this.mode === "seat") {
         this.turn(dx,dy);
       } else if (this.mode === "overview") {
-        this.yaw -= dx * 3.4 / this.width;
-        this.pitch = clamp(this.pitch + dy * 1.2 / this.height, .76, 1.35);
+        this.turnOverview(dx,dy);
       } else if (this.mode === "follow") {
         this.orbit -= dx * (this.opening ? 1.48 : 2.8) / this.width;
         if (this.opening && Math.abs(this.orbit) > 1.06) this.lookOutside();
@@ -329,7 +348,7 @@ export class View {
 
   /** Both sides of the stage use the same item picking and tap-to-walk rules. */
   tap(clientX: number, clientY: number, mouse = false) {
-    if (this.looking || this.onTap?.(clientX, clientY)) return;
+    if (this.looking || this.onTap?.(clientX, clientY) || (this.drafting && !this.canWalk?.())) return;
     if (!this.canWalk?.()) {
       if (mouse && this.mode==="seat") this.lockLook();
       return;
@@ -355,7 +374,7 @@ export class View {
   aim() { return { az: this.aimAz, el: this.aimEl }; }
   nudgeAim(dAz: number, dEl: number) {
     this.aimAz = clamp(this.aimAz + dAz, -1.42, 1.42);
-    this.aimEl = clamp(this.aimEl + dEl, -.6, .55);
+    this.aimEl = clamp(this.aimEl + dEl, -.34, .32);
   }
 
   /** World anchor of an interaction spot (for close-up targets and prompts). */
@@ -406,7 +425,8 @@ export class View {
     const atTable = this.mode === "seat" || this.mode === "overview";
     const peripheral = atTable && this.seatCount === 5 && this.width > this.height ?
       T.MathUtils.lerp(.81,.383,T.MathUtils.smoothstep(this.width/this.height,1.1,1.54)) : .81;
-    const far = Math.min(this.width * 1.23, this.height * 1.36) * (1 - this.wide * .39);
+    const far = this.drafting ? Math.min(this.width * .95, this.height * 1.07)
+      : Math.min(this.width * 1.23, this.height * 1.36) * (1 - this.wide * .39);
     const other = this.mode === "mix" ? Math.min(this.width * 1.24, this.height * .89) :
       this.mode === "follow" ? Math.min(this.width * .86, this.height * .93) : Math.min(close,this.width*peripheral);
     const blend = this.lift * this.lift * (3 - 2 * this.lift);
@@ -459,7 +479,7 @@ export class View {
       const a = 2 * pi * this.seatIndex / this.seatCount;
       const seatEye = fromChair(a,seatDistance,eyeHeight);
       const turn = this.overheadYaw;
-      const dist = this.drafting ? T.MathUtils.lerp(10.35,17.7,this.wide) : 14.7 + this.wide * 3;
+      const dist = this.drafting ? 8.6 : 14.7 + this.wide * 3;
       const high = new T.Vector3(Math.sin(turn) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(turn) * Math.cos(this.pitch)).multiplyScalar(dist);
       const s = this.lift * this.lift * (3 - 2 * this.lift);
       // Spherical-ish blend: lift the camera up and pull it back along the look direction.

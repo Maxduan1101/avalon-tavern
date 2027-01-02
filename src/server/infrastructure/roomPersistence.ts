@@ -1,6 +1,6 @@
 import { snapshotRoom, type RoomSnapshot } from "./roomSnapshot";
-import { RoomStorageError, type RoomStore } from "./roomStore";
-import { CommandCapacityError, MAX_RECEIPTS, RECEIPTS_PER_OWNER, type CommandReceipt } from "../commandReceipt";
+import { RoomStorageError, RoomStore } from "./roomStore";
+import { CommandCapacityError, type CommandReceipt } from "../commandReceipt";
 import type { RoomInternal } from "../roomTypes";
 
 export interface RoomPersistenceRoomPort {
@@ -12,9 +12,7 @@ export interface RoomPersistenceRoomPort {
 
 export class RoomPersistence {
   healthy = true;
-  private receipts = new Map<string, CommandReceipt>();
-  constructor(private rooms: RoomPersistenceRoomPort, private origins: Map<string, string>, private store?: RoomStore) {
-    if (!store) return;
+  constructor(private rooms: RoomPersistenceRoomPort, private origins: Map<string, string>, private store = new RoomStore(":memory:")) {
     const saved = store.load();
     const expired = rooms.restoreRooms(saved.rooms, saved.checkpointAt);
     for (const code of expired) store.remove(code);
@@ -26,52 +24,49 @@ export class RoomPersistence {
   }
 
   save(code: string): void {
-    if (!this.store) return;
-    if (!this.healthy) throw new RoomStorageError();
-    try {
+    this.protect(() => {
       const room = this.rooms.getRoom(code);
-      if (room) this.store.save(snapshotRoom(room, this.origins.get(code) ?? null));
-      else this.store.remove(code);
-    } catch {
-      this.fail();
-      throw new RoomStorageError();
-    }
+      if (!room) return this.store.remove(code);
+      this.store.save(snapshotRoom(room, this.origins.get(code) ?? null), room.pendingScores);
+      room.pendingScores = undefined;
+    });
+  }
+
+  leaderboard(page: number) {
+    // A failed optional read shouldn't pause play in every room.
+    if (!this.healthy) throw new RoomStorageError();
+    return this.store.leaderboard(page);
   }
 
   checkpoint(): void {
-    if (!this.store || !this.healthy || !this.rooms.roomCodes().length) return;
+    if (!this.healthy || !this.rooms.roomCodes().length) return;
     try { this.store.checkpoint(); }
     catch { this.fail(); }
   }
 
   receipt(owner: string, requestId: string): CommandReceipt | null {
-    return this.protect(() => {
-      if (this.store) return this.store.receipt(owner, requestId);
-      const receipt = this.receipts.get(`${owner}:${requestId}`);
-      return receipt && receipt.expiresAt > Date.now() ? receipt : null;
-    });
+    return this.protect(() => this.store.receipt(owner, requestId));
   }
 
   ensureCommandCapacity(owner: string): void {
-    this.protect(() => {
-      if (this.store) return this.store.ensureCommandCapacity(owner);
-      for (const [key, receipt] of this.receipts) if (receipt.expiresAt <= Date.now()) this.receipts.delete(key);
-      if (this.receipts.size >= MAX_RECEIPTS || [...this.receipts.values()].filter(receipt => receipt.owner === owner).length >= RECEIPTS_PER_OWNER) throw new CommandCapacityError();
-    });
+    this.protect(() => this.store.ensureCommandCapacity(owner));
   }
 
   commit(codes: Iterable<string>, receipt: CommandReceipt): void {
     this.protect(() => {
-      if (this.store) this.store.commit([...codes].map(code => {
+      const changed = [...codes];
+      this.store.commit(changed.map(code => {
         const room = this.rooms.getRoom(code);
-        return { code, snapshot: room ? snapshotRoom(room, this.origins.get(code) ?? null) : null };
+        return { code, snapshot: room ? snapshotRoom(room, this.origins.get(code) ?? null) : null, scores: room?.pendingScores };
       }), receipt);
-      else this.receipts.set(`${receipt.owner}:${receipt.requestId}`, receipt);
+      for (const code of changed) {
+        const room = this.rooms.getRoom(code);
+        if (room) room.pendingScores = undefined;
+      }
     });
   }
 
   close(): void {
-    if (!this.store) return;
     try {
       if (this.healthy) {
         for (const code of this.rooms.roomCodes()) this.save(code);

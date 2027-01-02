@@ -1,0 +1,9 @@
+<!-- Android vector version of public/assets/icon.svg -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="128" android:viewportHeight="128">
+    <path android:fillColor="#171311" android:pathData="M24,0H104Q128,0 128,24V104Q128,128 104,128H24Q0,128 0,104V24Q0,0 24,0Z" />
+    <path android:fillColor="#d7ad55" android:pathData="M64 12l41 18v27c0 28-16 50-41 59-25-9-41-31-41-59V30l41-18z" />
+    <path android:fillColor="#242b32" android:pathData="M64 23l29 13v22c0 20-11 36-29 44-18-8-29-24-29-44V36l29-13z" />
+    <path android:fillColor="#f3e1aa" android:pathData="M64 32l9 22 24 2-18 16 6 23-21-12-21 12 6-23-18-16 24-2 9-22z" />
+</vector>

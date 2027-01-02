@@ -1426,7 +1426,7 @@ export class World {
       this.center.style.left = cx + "px";
       this.center.style.top = cy + "px";
       // Leave the candle visible in the lobby. Centre the actual game prompts over the felt.
-      const offset = this.state?.phase === "lobby" || this.view.drafting || this.view.mode !== "overview" || this.view.roomView;
+      const offset = this.state?.phase === "lobby" || this.state?.phase === "team" || this.view.mode !== "overview" || this.view.roomView;
       this.center.classList.toggle("inn-offset", offset);
     }
     this.seats.forEach((seat, i) => {
@@ -1455,8 +1455,9 @@ export class World {
       const direction = guest.angle + this.view.heading;
       // The second pair of guests sits behind the near pair in a full room.
       // Lift those two labels into the clear space over their own heads.
-      const above = !wide && this.seats.length >= 9 && this.view.mode==="seat" &&
-        this.state?.phase==="lobby" && Math.cos(direction)>-.52 && Math.cos(direction)<-.09;
+      const captain = this.state?.phase === "team" && id === this.state.leaderId && id !== this.me;
+      const above = captain || (!wide && this.seats.length >= 9 && this.view.mode==="seat" &&
+        this.state?.phase==="lobby" && Math.cos(direction)>-.52 && Math.cos(direction)<-.09);
       const tagY = point.set(anchor.x,above ? 3.28 : 1.27,anchor.z).project(camera);
       const side = Math.sin(direction);
       // On a wide screen keep the far guests' names inside the rim, clear of nearby faces.

@@ -24,6 +24,8 @@ if (existsSync(path.join(root, ".env"))) loadEnvFile(path.join(root, ".env"));
 if (process.env.APP_MODE !== "public" && existsSync(path.join(root, ".media/voice.env"))) loadEnvFile(path.join(root, ".media/voice.env"));
 const isDev = process.argv.includes("--dev");
 const privateMode=process.env.PRIVATE_TABLE==="1";
+const tavernRooms = process.env.TAVERN_ROOMS === "1";
+if (tavernRooms && !privateMode) throw Error("TAVERN_ROOMS requires PRIVATE_TABLE=1");
 const readSecret=(file:string|undefined)=>file?readFileSync(file,"utf8").trim():"";
 const config = readConfig({...process.env,...(process.env.PASSWORD_FILE?{GAME_ACCESS_CODE:readSecret(process.env.PASSWORD_FILE)}:{})}, isDev);
 const store = new RoomStore(config.roomStorePath);
@@ -48,7 +50,7 @@ server.requestTimeout = 30_000;
 server.keepAliveTimeout = 5000;
 server.maxRequestsPerSocket = 1000;
 const network = requestPolicy(config);
-const access = createAccessGate(config.passcode, Date.now, network, store.accessKey(config.passcode));
+const access = createAccessGate(config.passcode, Date.now, network, store.accessKey(tavernRooms ? "foyer:" + config.passcode : config.passcode));
 const quota = new ConnectionQuota();
 const reservations = new WeakMap<http.IncomingMessage, { release: () => void; timeout: NodeJS.Timeout }>();
 const io = new Server(server, {
@@ -95,7 +97,7 @@ app.get("/healthz", (_req, res) => res.set("Cache-Control", "no-store").status(r
 access.protectSockets(io);
 const voice = new VoiceService(config.voice);
 if (config.voice) await checkOptionalVoice(voice, config.voiceRequired);
-const runtime = attachSocketHandlers(io, localUrls, { address: network.address, voice, store, limits: { privateTable: process.env.PRIVATE_TABLE==="1", codeLength: config.publicMode ? 8 : 5 } });
+const runtime = attachSocketHandlers(io, localUrls, { address: network.address, voice, store, limits: { privateTable: privateMode, tavernRooms, codeLength: config.publicMode || tavernRooms ? 8 : 5 } });
 
 let adminServer:http.Server|undefined;
 if(ops){
@@ -108,7 +110,7 @@ if(ops){
  }else adminServer.listen(adminPort,"127.0.0.1",()=>console.log("Private admin test listener ready"));
 }
 app.use(network.middleware);
-app.use("/api/access", access.router);
+if (!tavernRooms) app.use("/api/access", access.router);
 await configureApp();
 const errorHandler: express.ErrorRequestHandler = (_error, _req, res, _next) => {
   if (!res.headersSent) res.status(500).json({ ok: false, error: "服务暂时不可用。" });
@@ -133,6 +135,16 @@ async function shutdown(): Promise<void> {
 process.once("SIGTERM", () => void shutdown());
 process.once("SIGINT", () => void shutdown());
 
+// Mark only the HTML served by an explicitly open server. Both modes share the same build.
+function installFoyer(renderHome: (url: string) => Promise<string>) {
+  if (!tavernRooms) return;
+  app.get(["/", "/index.html", "/access.html"], access.admitGuest, (req, res, next) => {
+    renderHome(req.originalUrl).then(html => {
+      res.type("html").send(html.replace("<html ", '<html data-tavern-rooms="1" '));
+    }).catch(next);
+  });
+}
+
 async function configureApp(): Promise<void> {
   if (isDev) {
     const { createServer: createViteServer } = await import("vite");
@@ -140,6 +152,7 @@ async function configureApp(): Promise<void> {
       server: { middlewareMode: true },
       appType: "custom",
     });
+    installFoyer(async url => vite.transformIndexHtml(url, await readFile(path.join(root, "index.html"), "utf8")));
     const renderAccess = async () => vite.transformIndexHtml("/access.html", await readFile(path.join(root, "access.html"), "utf8"));
     app.use(access.protectPages(renderAccess));
     app.use(vite.middlewares);
@@ -157,6 +170,10 @@ async function configureApp(): Promise<void> {
   }
 
   const dist = path.join(root, "dist");
+  if (tavernRooms) {
+    const home = await readFile(path.join(dist, "index.html"), "utf8");
+    installFoyer(async () => home);
+  }
   const renderAccess = () => readFile(path.join(dist, "access.html"), "utf8");
   app.use(access.protectPages(renderAccess));
   app.use(staticAssets(dist, privateMode));

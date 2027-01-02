@@ -102,7 +102,7 @@ describe("3D movement input and packets", () => {
     const play = { querySelector: (selector: string) => selector === "[data-stick]" ? stick : null };
     const floor = Object.assign(new Element(), { closest: (selector: string) => selector === ".inn-play" ? play : null });
     const pointer = (type: string, clientX: number, clientY: number, pointerId = 1, target: Element = floor, pointerType = "touch") => {
-      const event = Object.assign(new Event(type, { cancelable: true }), { button: 0, pointerId, clientX, clientY, pointerType });
+      const event = Object.assign(new Event(type, { cancelable: true }), { button: 0, pointerId, clientX, clientY, pointerType, detail: type === "click" ? 1 : 0 });
       Object.defineProperty(event, "target", { value: target });
       return window.dispatchEvent(event);
     };
@@ -131,6 +131,21 @@ describe("3D movement input and packets", () => {
     motion.sit();
     motion.roamTo(5,0);
     expect(motion.roaming).toBe(false);
+  });
+
+  it("keeps the walking controls in place until the tap on Sit completes", () => {
+    const { motion, pointer, packets } = touchSetup();
+    const sit = Object.assign(new Element(), {
+      closest: (selector: string) => selector.includes("[data-move]") ? { dataset: { move: "sit" } } : null,
+    });
+    motion.stand();
+    pointer("pointerdown", 255, 624, 1, sit);
+    pointer("pointerup", 255, 624, 1, sit);
+    expect(motion.roaming).toBe(true);
+    expect(packets.filter(p => p.seated)).toHaveLength(0);
+    pointer("click", 255, 624, 1, sit);
+    expect(motion.roaming).toBe(false);
+    expect(packets.filter(p => p.seated)).toHaveLength(1);
   });
 
   it("jumps from a chair and then from rest without a movement key", () => {

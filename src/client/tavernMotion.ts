@@ -165,7 +165,9 @@ export class TavernMotion {
       if (this.stick) this.stick.tapUntil = 0;
       const button = this.control(event.target);
       if (button) {
-        if (!this.canMove()) return;
+        // Sitting hides the walking controls. Keep the layout stable until the
+        // tap's click, or a touch browser can retarget it to the Ready button.
+        if (button.dataset.move === "sit" || !this.canMove()) return;
         event.preventDefault();
         this.press(String(event.pointerId), button.dataset.move!);
         return;
@@ -199,7 +201,7 @@ export class TavernMotion {
     }
     window.addEventListener("click", event => {
       const action = this.control(event.target)?.dataset.move;
-      if (event.detail !== 0 || !action || !this.canMove()) return;
+      if (!action || (action !== "sit" && event.detail !== 0) || !this.canMove()) return;
       this.press("click", action);
       this.release("click");
     });

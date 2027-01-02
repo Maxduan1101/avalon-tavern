@@ -1,6 +1,6 @@
 import { seal } from "./drinkBook";
 import { glassHeight, reachAt } from "../shared/glassSpot";
-import { MEASURES, POURS, SIPS } from "../shared/drinks";
+import { MEASURES, POURS, SIPS, type DrinkEffects } from "../shared/drinks";
 import { ROOM, mustSit, near, seatSpot } from "../shared/floorPlan";
 import { DEFAULT_FIXTURES, FIXTURES, canReachFixture } from "../shared/fixtures";
 import type { RoomPhase } from "../shared/game";
@@ -18,17 +18,35 @@ interface Seat {
 
 const copyCup = ({ mix, left, seal }: CupState): CupState => ({ mix: [...mix], left, ...(seal && {seal: {...seal}}) });
 const copyGlass = (g: RestingGlass) => ({...g,cup:copyCup(g.cup)});
+const copyEffects = ({ kinds, grade }: DrinkEffects): DrinkEffects => ({ kinds: [...kinds], grade });
 
 /** Public snapshots include the live room's fixtures and glasses, independent of match state. */
 export class RoomSaloon {
   private revision = 0;
   private placed = new Map<number,RestingGlass>();
   private seats = new Map<string, Seat>();
+  private drinks = new Map<string, DrinkEffects>();
   private fixtures = new Set(DEFAULT_FIXTURES);
   private switchedAt = new Map<number, number>();
 
+  constructor(saved?: TableScene["effects"]) {
+    for (const [id, effects] of Object.entries(saved ?? {})) this.drinks.set(id, copyEffects(effects));
+  }
+
+  effects(playerId: string): DrinkEffects | undefined {
+    const value = this.drinks.get(playerId);
+    return value && copyEffects(value);
+  }
+
+  savedEffects(): TableScene["effects"] {
+    if (!this.drinks.size) return;
+    return Object.fromEntries(Array.from(this.drinks, ([id, value]) => [id, copyEffects(value)]));
+  }
+
   view(): TableScene {
     const state = emptyScene(this.revision);
+    const effects = this.savedEffects();
+    if (effects) state.effects = effects;
     for (const [id, seat] of this.seats) if (seat.cup) state.cups[id] = copyCup(seat.cup);
     if (this.placed.size) state.placed = Array.from(this.placed.values(),copyGlass);
     if (this.fixtures.size !== DEFAULT_FIXTURES.length || DEFAULT_FIXTURES.some(id => !this.fixtures.has(id))) {
@@ -43,7 +61,7 @@ export class RoomSaloon {
   }
 
   drop(playerId: string): void {
-    if (this.seats.get(playerId)?.cup) this.revision += 1;
+    if (this.drinks.delete(playerId) || this.seats.get(playerId)?.cup) this.revision += 1;
     this.seats.delete(playerId);
   }
 
@@ -127,9 +145,13 @@ export class RoomSaloon {
         seat.sippedAt = now;
         const { mix } = seat.cup;
         const left = seat.cup.left - 1;
-        const { kick, color } = seat.cup.seal!;
+        const { kick, color, grade } = seat.cup.seal!;
+        const effects: DrinkEffects = this.drinks.get(playerId) ?? { kinds: [], grade };
+        if (!effects.kinds.includes(kick)) effects.kinds.push(kick);
+        if (grade > effects.grade) effects.grade = grade;
+        this.drinks.set(playerId, effects);
         seat.cup = left > 0 ? { ...seat.cup, left } : null;
-        echo = { k: "sip", playerId, left, kick, color, mix: [...mix] };
+        echo = { k: "sip", playerId, left, kick, color, mix: [...mix], effects: copyEffects(effects) };
         break;
       }
       case "put":

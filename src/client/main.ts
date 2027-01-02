@@ -1,3 +1,5 @@
+import { revealedAt } from "../shared/dealClock";
+import { phaseAge } from "./hand";
 import { mustSit } from "../shared/floorPlan";
 import { io, type Socket } from "socket.io-client";
 import type { PrivatePlayerState, PublicRoomState } from "../shared/game";
@@ -6,6 +8,7 @@ import { FACTION_NAMES, getTeamSize, lockedEvilWin } from "../shared/game";
 import type { VoiceAccess, VoicePolicy } from "../shared/voice";
 import { GameAudio } from "./audio";
 import { bindSoundSettings, closeSoundSettings, soundButton } from "./audioControls";
+import { bindDisplay, displayButton } from "./displayControls";
 import { DialogMotion } from "./dialogMotion";
 import { icon } from "./icons";
 import { portraitMarkup, rolePortraitCell } from "./portraits";
@@ -18,11 +21,12 @@ import "./dialogs.css";
 import "./mobile-room.css";
 import "./tavernEntry.css";
 import "./tavern.css";
+import { direction } from "./bartender";
 import { TavernSound } from "./tavernSound";
 import { TavernMotion } from "./tavernMotion";
-import { avatarPicker, bindAvatarPicker, saveAvatar, savedAvatar, tavernFoyer, webglCanvas } from "./tavernEntry";
+import { bindAvatarPicker, saveAvatar, savedAvatar, tavernFoyer, wardrobe, webglCanvas } from "./tavernEntry";
 import { playGesture, tavernControls } from "./views/tavern";
-import type { TableGesture, TableMove } from "../shared/tavern";
+import { avatarForSeat, type TableGesture, type TableMove } from "../shared/tavern";
 import type { SceneEcho } from "../shared/saloon";
 import { escapeHtml, getTargetPlayerCount, getTimerRemainingMs } from "./viewHelpers";
 import * as views from "./views";
@@ -51,6 +55,7 @@ const NICKNAME_KEY = "avalon-room-name";
 const RECOVERY_INTERVAL_MS = 1500;
 const STATE_SYNC_TIMEOUT_MS = 3000;
 const REQUEST_ACTIONS: Record<string, string[]> = {
+  "room:addAI": ["add-npc"],
   "room:create": ["create", "solo-start"], "room:join": ["join"], "room:start": ["start"],
   "player:setReady": ["ready"], "team:propose": ["propose"], "team:withdraw": ["withdraw"],
   "vote:submit": ["vote-yes", "vote-no"], "mission:submit": ["mission-success", "mission-fail"],
@@ -126,6 +131,7 @@ let fallbackOnly=false;
 // The night asks each player to look at their own card once; the server only
 // remembers that during the "peek" step, so the flip is kept for the whole phase.
 let localPeekPhaseId="";
+let readingCard=false;
 // Likewise the server only counts raised heads until the look starts.
 let localRaisedKey="";
 
@@ -134,7 +140,8 @@ function viewContext() {
   const step = state?.night?.step ?? "";
   return {
     ...selectGameViewContext(serverState, uiState, networkState),
-    flat: fallbackOnly,
+    flat: fallbackOnly || (readingCard && !world),
+    reading: readingCard,
     peeked: !!state?.night && localPeekPhaseId === state.phaseId,
     raised: !!state?.night && localRaisedKey === `${state.phaseId}:${step}`,
   };
@@ -177,7 +184,8 @@ function syncWorld() {
   if(world){
     try {
       if (foyer) world.bindFoyer(host);
-      else if (state && me) world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState });
+      else if (state && me) world.bind({ host, stage, me, players: state.players, state, priv: serverState.privateState,
+        selected: [...uiState.pendingTeam], questIndex: state.phase === "team" && state.leaderId === me ? uiState.pendingQuestIndex : undefined });
     }
     catch(err){ console.warn("3D view unavailable",err); flatView(); }
   } else if(!loadingWorld && (stage || foyer)) {
@@ -189,13 +197,28 @@ function syncWorld() {
       world=new World(motion,flatView,canvas,effects);
       world.hooks=worldHooks;
       syncWorld();
+      if (readingCard && !world?.revealCard()) { readingCard = false; render(); }
     }).catch(err=>{console.warn("3D view unavailable",err);flatView();})
       .finally(()=>{loadingWorld=false;});
   }
 }
 // The first-person table and bar talk to the same commands as the flat buttons.
+function finishPeek() {
+  if (!readingCard) return;
+  world?.closeCard();
+  readingCard = false;
+  if (serverState.publicState?.night?.step === "peek") sendNightAct("peek");
+  render();
+}
 const worldHooks: import("./three/world").WorldHooks = {
   act: action => sendNightAct(action),
+  reading: open => {
+    if (readingCard === open) return;
+    readingCard = open;
+    queueMicrotask(render);
+  },
+  finish: finishPeek,
+  choose: toggleTeamPlayer,
   scene: op => {
     if (!ensureServerConnected()) return;
     socket.timeout(4000).emit("s", op, (failure: Error | null, ack?: Ack) => {
@@ -213,7 +236,11 @@ const worldHooks: import("./three/world").WorldHooks = {
   },
   toast: message => showToast(message),
 };
-socket.on("table:scene", (echo: SceneEcho) => world?.echo(echo));
+socket.on("table:scene", (echo: SceneEcho) => {
+  if (world) world.echo(echo);
+  // Room entry can finish before the 3D bundle downloads on a slow connection.
+  else if (echo.k === "fixture") serverState.applyFixture(echo.id, echo.on);
+});
 function motionSound(id: string, pose: { jump: boolean }) {
   if (!pose.jump) return;
   if (world) world.play(id, "jump");
@@ -238,10 +265,16 @@ socket.on("table:gesture", (event: TableGesture) => {
   else effects.play(event.gesture);
 });
 
-window.addEventListener("pointerdown", () => gameAudio.unlock(), { capture: true });
-window.addEventListener("keydown", () => gameAudio.unlock(), { capture: true });
+window.addEventListener("pointerdown", (event) => {
+  if (privateTable && !(event.target instanceof Element && event.target.closest('[data-action="effects"]'))) effects.unlock();
+  else gameAudio.unlock();
+}, { capture: true });
+window.addEventListener("keydown", (event) => {
+  if (privateTable && !(event.target instanceof Element && event.target.closest('[data-action="effects"]'))) effects.unlock();
+  else gameAudio.unlock();
+}, { capture: true });
 window.addEventListener("keydown", event => {
-  if (event.key !== "Escape") return;
+  if (event.key !== "Escape" || document.querySelector("dialog[open]")) return;
   const close = document.querySelector<HTMLElement>(".role-reveal-overlay .modal-close") ?? app?.querySelector<HTMLElement>(".modal-content .modal-close");
   close?.click();
   if (!close && uiState.roleConfigurationExpanded) {
@@ -259,7 +292,11 @@ function checkClosedTable(){
   void fetch("/",{method:"HEAD",cache:"no-store",credentials:"same-origin"}).then(r=>{if(r.status===503&&r.headers.get("X-Avalon-Closed")==="1")window.location.replace("/");}).catch(()=>{});
 }
 document.addEventListener?.("visibilitychange", () => {
-  if(privateTable && document.hidden){uiState.hidePrivateRole=true;render();}
+  if (privateTable && document.hidden) {
+    readingCard = false;
+    uiState.hidePrivateRole = true;
+    render();
+  }
   if (document.visibilityState === "visible") {
     if (!socket.connected) checkClosedTable();
     syncClock(true);
@@ -310,6 +347,8 @@ socket.on("connect", () => {
 });
 
 socket.on("disconnect", (reason) => {
+  readingCard = false;
+  world?.closeCard();
   motion.reset();
   lean = false;
   networkState.clockGeneration++;
@@ -357,7 +396,7 @@ function receiveState(state: PublicRoomState, personal?: PrivatePlayerState) {
   if (!state.players.some(player => player.id === serverState.identity?.playerId)) { render(); return; }
   const stateChanged = applied.changed;
   const wasRecovering = applied.wasRecovering;
-  if (previousState?.phaseId !== state.phaseId) { uiState.mobileView = "table"; localPeekPhaseId = ""; }
+  if (previousState?.phaseId !== state.phaseId) { uiState.mobileView = "table"; localPeekPhaseId = ""; readingCard=false; }
 
   // Rejoining a finished game must not replay its victory animation.
   if (!previousState) {
@@ -569,6 +608,8 @@ function render(): void {
 }
 
 function renderLanding(): void {
+  readingCard=false;
+  effects.guide();
   if (tavernRooms) {
     if (world && !world.inFoyer) {
       world.dispose();
@@ -600,10 +641,18 @@ function renderLanding(): void {
   }
 }
 
+let revealTimer: ReturnType<typeof setTimeout> | undefined;
 function renderGame(myId: string): void {
   const state = serverState.publicState!;
   if (uiState.selectedQuestForDetail !== null && !getCompletedQuestDetails(state, uiState.selectedQuestForDetail)) uiState.selectedQuestForDetail = null;
 
+  const guide = direction(state);
+  const n = state.phase === "missionResult" && !state.recovery ? state.history.at(-1)?.cards?.length : 0;
+  const wait = n && state.timer ? revealedAt(n) - phaseAge(state) : 0;
+  const revealing = wait > 0 && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  clearTimeout(revealTimer);
+  if (revealing) revealTimer = setTimeout(render, Math.ceil(wait)+20);
+  effects.guide(revealing ? "shuffle" : guide?.cue, state.phaseId);
   const lobby = state.phase === "lobby";
   const result = state.phase === "result";
   const me = state.players.find(player => player.id === myId)!;
@@ -613,7 +662,7 @@ function renderGame(myId: string): void {
     (state.phase === "vote" || (state.phase === "mission" && !state.missionSubmitted.length && state.history.at(-1)?.forced));
   if (!lobby) uiState.showWardrobe = false;
   patchHtml(app!, `
-    <div class="game-container inn-room" ${fallbackOnly?"data-flat":""} data-render-key="game:${state.roomCode}" data-phase="${state.phase}" data-phase-id="${state.phaseId}">
+    <div class="game-container inn-room" ${fallbackOnly?"data-flat":""} ${revealing ? "data-unfolding" : ""} data-render-key="game:${state.roomCode}" data-phase="${state.phase}" data-phase-id="${state.phaseId}">
       ${renderConnectionStatus()}
       <div class="inn-world" aria-hidden="true" data-render-key="world"></div>
       <header class="inn-header" data-render-key="header">
@@ -630,8 +679,9 @@ function renderGame(myId: string): void {
           ${privateTable?"":'<button class="icon-btn" data-action="show-share" title="分享房间" aria-label="分享房间">'+icon("share")+'</button>'}
           <button class="icon-btn" data-action="show-rules" title="游戏规则" aria-label="游戏规则">${icon("rules",20)}</button>
           <button class="icon-btn" data-action="show-gallery" title="角色典藏馆" aria-label="角色典藏馆">${icon("gallery",20)}</button>
-          ${privateTable ? `<button class="icon-btn" data-action="effects" aria-pressed="${effects.enabled}" title="${effects.enabled ? "关闭" : "开启动作"}音效" aria-label="动作音效">${icon(effects.enabled ? "volume" : "muted",20)}</button>` : soundButton(gameAudio, "icon-btn")}
-          ${privateTable?"":voice.headerButton()}
+          ${fallbackOnly ? "" : displayButton()}
+          ${privateTable && fallbackOnly ? `<button class="icon-btn" data-action="effects" aria-pressed="${effects.enabled}" title="${effects.enabled ? "关闭" : "开启酒保与动作"}音效" aria-label="动作音效">${icon(effects.enabled ? "volume" : "muted",20)}</button>` : ""}
+          ${privateTable ? "" : soundButton(gameAudio, "icon-btn") + voice.headerButton()}
           <button class="icon-btn" data-action="leave" title="离开房间" aria-label="离开房间">${icon("leave",20)}</button>
         </div>
       </header>
@@ -655,11 +705,11 @@ function renderGame(myId: string): void {
           <aside class="inn-actions" data-render-key="actions">
             ${!playing && !result ? renderTimerBanner() : ""}
             ${renderActionPanel(myId)}
+            ${readingCard && state.night?.step !== "peek" ? '<button class="btn btn-primary" data-action="finish-peek">收起</button>' : ""}
             ${state.phase === "reveal" ? "" : instantStrike()}
             ${canWithdraw ? `<button class="btn btn-secondary" data-action="withdraw" title="撤回提案并清空本次选票">${icon("restart")}撤销车队</button>` : ""}
           </aside>
           ${playing && !seated ? tavernControls() : ""}
-          ${playing && !seated ? '<p class="inn-shortcuts"><kbd>WASD</kbd> 移动　 <kbd>空格</kbd> 跳跃　 <kbd>R</kbd> 回座<span class="orbit-hint">　拖动转视角 · 点地面移动</span></p>' : ""}
         </section>
         <aside class="inn-book inn-records" data-render-key="records">
           ${lobby ? renderLobbyRoster(myId) : renderHistoryPanel()}
@@ -667,9 +717,7 @@ function renderGame(myId: string): void {
         </aside>
       </main>
     </div>
-    ${uiState.showWardrobe ? `<div class="modal-overlay" data-action="close-modal"><section class="modal-content inn-wardrobe" data-modal-panel>
-      <div class="modal-header"><h2>换个造型</h2><button class="modal-close" data-action="close-modal">${icon("close")}</button></div>
-      <div class="modal-body">${avatarPicker(me.avatar ?? savedAvatar())}</div></section></div>` : ""}
+    ${uiState.showWardrobe ? wardrobe(me.avatar ?? avatarForSeat(me.position)) : ""}
     ${uiState.showRulesModal ? (state.tableRules ? renderTableRules(state.tableRules) : renderRulesModal(uiState.rulesPlayerCount)) : ""}
     ${uiState.showGalleryModal ? renderGalleryModal(uiState.gallerySide, uiState.galleryRole) : ""}
     ${uiState.showShareModal ? renderShareModal(state.roomCode, getShareLinks(), privateTable && !tavernRooms) : ""}
@@ -792,6 +840,7 @@ function randomName() {
 }
 
 function bindLandingActions(): void {
+  bindDisplay(app!, renderEvents.signal, privateTable ? effects : undefined);
   bindAvatarPicker(app!, renderEvents.signal, avatar => {
     saveAvatar(avatar);
     if (tavernRooms) { uiState.showWardrobe = false; render(); }
@@ -943,6 +992,7 @@ function bindLandingActions(): void {
 }
 
 function bindGameActions(myId: string): void {
+  bindDisplay(app!, renderEvents.signal, privateTable ? effects : undefined);
   const priv = serverState.privateState;
   app!.querySelectorAll<HTMLButtonElement>(".room-tabs [data-view]").forEach(button => listen(button, "click", () => {
     const view = button.dataset.view;
@@ -1083,21 +1133,25 @@ function bindGameActions(myId: string): void {
 
   listen(app!.querySelector("[data-action='vote-yes']"), "click", () => {
     if (!ensureServerConnected()) return;
+    effects.play("switch");
     emitAck("vote:submit", { ...authPayload(), approved: true }, ackToast);
   });
 
   listen(app!.querySelector("[data-action='vote-no']"), "click", () => {
     if (!ensureServerConnected()) return;
+    effects.play("switch");
     emitAck("vote:submit", { ...authPayload(), approved: false }, ackToast);
   });
 
   listen(app!.querySelector("[data-action='mission-success']"), "click", () => {
     if (!ensureServerConnected()) return;
+    effects.play("card");
     emitAck("mission:submit", { ...authPayload(), failed: false }, ackToast);
   });
 
   listen(app!.querySelector("[data-action='mission-fail']"), "click", () => {
     if (!ensureServerConnected()) return;
+    effects.play("card");
     emitAck("mission:submit", { ...authPayload(), failed: true }, ackToast);
   });
 
@@ -1110,11 +1164,22 @@ function bindGameActions(myId: string): void {
     });
   });
 
+  listen(app!.querySelector('[data-action="finish-peek"]'), "click", finishPeek);
   // The opening night: the same four gestures from the panel buttons and from the face-down card.
   for (const action of ["peek", "bow", "rise", "lower"] as const) {
     app!.querySelectorAll<HTMLElement>(`[data-action='${action}']`).forEach(element => {
       const perform = () => {
-        if (action === "peek") world?.revealCard();
+        if (action === "peek") {
+          if (!nightActionOpen(viewContext(), serverState.identity?.playerId ?? "", action)) return;
+          uiState.mobileView = "table";
+          if (world) {
+            if (!world.revealCard()) { render(); world.revealCard(); }
+          } else {
+            readingCard = true;
+            render();
+          }
+          return;
+        }
         sendNightAct(action);
       };
       listen(element, "click", perform);
@@ -1132,6 +1197,13 @@ function bindGameActions(myId: string): void {
     if (!serverState.privateState?.canDraw || !ensureServerConnected()) return;
     if (!window.confirm("左轮掏出来就收不回去：打中梅林，藏锋者立刻获胜；打错人，枪会炸膛。确定现在掏枪吗？")) return;
     emitAck("gun:draw", authPayload(), ackToast);
+  });
+
+  app!.querySelectorAll<HTMLButtonElement>("[data-add-npc]").forEach(btn => {
+    listen(btn, "click", () => {
+      if (!ensureServerConnected()) return;
+      emitAck("room:addAI", { ...authPayload(), count: Number(btn.dataset.addNpc) }, ackToast);
+    });
   });
 
   app!.querySelectorAll("[data-kick]").forEach((btn) => {

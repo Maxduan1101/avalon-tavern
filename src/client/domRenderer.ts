@@ -19,9 +19,9 @@ export function patchHtml(root: HTMLElement, html: string): void {
     getNodeKey: node => node instanceof Element ? (node.getAttribute("data-render-key") ?? node.id) || undefined : undefined,
     onBeforeElUpdated(from, to) {
       // The motion layer and short-lived effects are driven by live events, not room snapshots.
-      if (from.matches(".inn-picture,.inn-world,.inn-roam,.inn-stick,.inn-fx")) return false;
+      if (from.matches(".inn-picture,.inn-world,.inn-roam,.inn-stick,.inn-fx,.guise-folio")) return false;
       if (from.matches(".inn-actor") && from.dataset.fx) to.dataset.fx = from.dataset.fx;
-      if (from.matches(".table-rules") && from.hasAttribute("open")) to.setAttribute("open", "");
+      if (from.matches(".table-rules,.inn-ledger") && from.hasAttribute("open")) to.setAttribute("open", "");
       if (from.matches(".modal-overlay") && from.classList.contains("dialog-entering")) {
         to.classList.add("dialog-entering");
         to.style.setProperty("--dialog-offset", from.style.getPropertyValue("--dialog-offset"));

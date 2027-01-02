@@ -1,0 +1,39 @@
+.tavern-foyer > .display-button {
+  position:absolute; right:max(env(safe-area-inset-right),14px); top:max(env(safe-area-inset-top),14px);
+  width:42px; height:42px; color:#efddbf; border-radius:50%; border:1px solid #deb87850;
+  background:#0d1b28bb; display:grid; place-items:center; padding:0;
+}
+dialog.display-settings {
+  --rim:#9db2bb38;
+  position:fixed; inset:max(12px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) auto auto;
+  color:#dae3ed; margin:0; width:min(340px,100vw - 24px);
+  max-height:calc(100dvh - max(12px,env(safe-area-inset-top)) - max(12px,env(safe-area-inset-bottom)));
+  padding:12px 20px; background:linear-gradient(135deg,#1b2d3d,#0c1723);
+  border:1px solid #b49c70a6; border-radius:14px; box-shadow:0 8px 42px #02071099;
+  font:500 15px/1.5 system-ui,sans-serif; overscroll-behavior:contain;
+}
+.display-settings::backdrop { background:#04101f22; }
+.display-settings header, .display-settings label { display:flex; justify-content:space-between; align-items:center; gap:16px; }
+.display-settings h2 { font:600 21px var(--serif); letter-spacing:.1em; color:#f3dab1; }
+.display-settings button { background:none; border:0; color:inherit; font:inherit; border-radius:7px; min-height:38px; }
+.display-settings button:hover { background:#b8d8f312; }
+.display-settings button[data-close] { width:38px; display:grid; place-items:center; margin-right:-8px; }
+.display-settings fieldset { border:0; padding:0; margin:14px 0 10px; min-width:0; }
+.display-settings fieldset div { display:grid; grid-template-columns:repeat(4,1fr); background:#091521; padding:3px; border-radius:9px; margin:8px 0; }
+.display-settings [aria-pressed=true] { background:#3c4f5e; color:#ffe2ac; box-shadow:inset 0 0 0 1px #d6b27e99; }
+.display-settings label { min-height:48px; border-bottom:1px solid var(--rim); }
+.display-settings input { accent-color:#e5c28e; cursor:pointer; }
+.display-settings input[type=checkbox] { width:20px; height:20px; }
+.display-settings input[type=range] { flex:1; min-width:0; height:34px; background:none; box-shadow:none; border:0; padding:0; }
+.display-settings output { font-variant-numeric:tabular-nums; color:#f3dab1; min-width:47px; text-align:right; }
+.display-settings button[data-reset] { font-size:13px; color:#b6c6d1; padding:0 5px; margin:5px 0 -4px -5px; }
+
+/* Full voice mode also has dedicated voice, sound and sharing controls. */
+@media(max-width:780px) {
+  .inn-header:has(.sound-button) .inn-logo { display:none; }
+}
+@media(max-width:550px) {
+  .inn-header:has(.sound-button) .inn-nav button { width:clamp(34px,12vw,64px); }
+  .inn-header:has(.sound-button) .inn-nav button svg { display:none; }
+  .inn-tools:has(.sound-button) :is(.icon-btn,.inn-change) { width:min(7.45vw,39px); }
+}

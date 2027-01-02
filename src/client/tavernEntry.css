@@ -1,8 +1,10 @@
 /* The wardrobe and interim selection share the same portrait sources. */
+.portrait.public-portrait.inn-art,
+.inn-picture[data-preview=pending]::before {
+  background: url('/assets/tavern/heads9.webp') var(--portrait-x) var(--portrait-y) / 300% 300% no-repeat;
+}
 .portrait.public-portrait.inn-art {
-  display: block; background-image: url('/assets/tavern/heads16.webp');
-  background-size: 800% 200%; background-position: var(--portrait-x) var(--portrait-y);
-  background-repeat: no-repeat; clip-path: inset(0 1% 1% 1% round 15% 15% 7% 7%);
+  display: block; clip-path: inset(0 1% 1% 1% round 15% 15% 7% 7%);
 }
 .inn-entry {
   background: #090f17; position: relative; isolation: isolate; overflow: hidden;
@@ -19,7 +21,6 @@
   translate: -50% -50%; width: var(--cameo); aspect-ratio: 1;
 }
 .inn-picture[data-preview=pending]::before {
-  background: url('/assets/tavern/heads16.webp') var(--portrait-x) var(--portrait-y) / 800% 200% no-repeat;
   filter: drop-shadow(0 14px 10px #1e0c0ca8);
 }
 .inn-picture[data-preview=pending]::after {
@@ -51,19 +52,20 @@
 .inn-welcome header i:last-child { transform: scaleX(-1); }
 .inn-welcome form { display: grid; gap: 14px; }
 .inn-welcome form .guise { margin-bottom: 12px; }
+.inn-welcome .guise-grid .inn-art { max-width:clamp(44px,10.5svh,110px); justify-self:center; }
 .guise-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; color: #dbe5ed; font-size: 15px; }
 .guise-title strong { color: #e2cb9f; font-weight: 500; font-size: 14px; }
 .guise-title strong::before { content: "✦"; color: #d5b780; margin-right: 6px; }
-.guise-grid { display: grid; grid-template-columns: repeat(12,minmax(0,1fr)); gap: clamp(6px,.6vw,9px); }
-.guise-grid button { grid-column: span 2; }
-.guise-grid button:is(:nth-child(7),:nth-child(12)) { grid-column: 2 / span 2; }
+.guise-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: clamp(7px,1vw,12px); }
 .guise-grid button {
-  position: relative; aspect-ratio: 1; display: grid; align-items: end; padding: 1px 1px 0;
+  grid-template-columns:minmax(0,1fr);
+  position: relative; display: grid; align-items: end; padding: 3px 3px 0;
   border: 1px solid #536473a1; border-radius: 12px; min-width: 0;
   background: radial-gradient(ellipse at bottom, #344b61, #14202d); box-shadow: 0 3px 6px #0005, inset 0 1px #cce7ff14;
   transition: transform .2s, box-shadow .2s;
 }
-.guise-grid button:hover { transform: translateY(-2px); }
+.guise-grid button:hover { transform: translateY(-2px); border-color:#c3ad8b; }
+.guise-grid button:focus-visible { outline:2px solid #ffe4a7; outline-offset:3px; }
 .guise-grid button[aria-pressed=true] {
   border-color: #f8e5bf; background: radial-gradient(ellipse at bottom,#c6a878,#806952 74%,#544233);
   box-shadow: 0 0 0 1.5px #d8bc8a,0 0 16px #c5ac804a,inset 0 0 6px #e4c29759;
@@ -75,6 +77,77 @@
 }
 .guise-grid i svg { stroke-width: 3.2; }
 .guise-grid .inn-art { width:100%; aspect-ratio:1; height: auto; }
+.inn-welcome .guise-name, .inn-wardrobe .guise-title { display:none; }
+.modal-content.inn-wardrobe {
+  width:min(100%,834px,max(540px,200svh - 530px)); border-radius:16px;
+  background:radial-gradient(ellipse at 88% 32%,#233647,transparent 66%),linear-gradient(140deg,#192831,#0a141e);
+}
+.modal-content.inn-wardrobe:not(:has(.collection)) .modal-header {
+  min-height:64px; padding-block:10px; border-radius:12px 12px 0 0;
+  background:linear-gradient(110deg,#101d29,#263544,#111c27);
+}
+.inn-wardrobe .modal-close { top:50%; translate:0 -50%; border-radius:50%; background:#0b131d; }
+.modal-content.inn-wardrobe .modal-body {
+  display:grid; grid-template-columns:minmax(0, .88fr) minmax(0, 1fr);
+  align-items:center; gap:clamp(16px,3vw,36px); padding:clamp(18px,3vw,30px);
+}
+.inn-wardrobe .guise-grid { width:min(100%,390px,100svh - 278px); margin:auto; container-type:inline-size; }
+.inn-wardrobe .guise-name {
+  border-top:1px solid #a6c2de24; color:#d1dfec; white-space:nowrap;
+  font:500 clamp(10px,4.4cqw,14px)/2.15 var(--serif);
+}
+.inn-wardrobe button[aria-pressed=true] .guise-name { border-color:#ffeac156; color:#261b0b; font-weight:600; }
+.inn-wardrobe .guise-grid button[aria-pressed=true] i { top:-4px; bottom:auto; }
+.guise-folio {
+  min-width:0; overflow:hidden; border:1px solid #c7ad7d; border-radius:11px;
+  background:#101f2b; box-shadow:0 7px 24px #02070b66;
+}
+.guise-print {
+  display:grid; place-items:center; position:relative; overflow:hidden;
+  height:min(43vw,100svh - 236px,424px); min-height:164px;
+  background:radial-gradient(ellipse at 50% 39%,#fffefa 15%,#f4ecdb 73%,#d5c49f);
+  touch-action:pan-y pinch-zoom; user-select:none; container-type:inline-size;
+}
+.guise-print::before, .guise-print::after {
+  content:""; position:absolute; inset:7px; pointer-events:none;
+  border:1px solid #996e3759; border-radius:5px;
+}
+.guise-print::before {
+  inset:10px; border:1px solid #b7905344;
+  background:radial-gradient(ellipse 42% 5% at 50% 98%,#805b3b38,transparent);
+}
+.guise-figure {
+  position:absolute; height:min(97%,122cqw); aspect-ratio:4/5; pointer-events:none;
+  background:url('/assets/tavern/looks9.webp') var(--portrait-x) var(--portrait-y)/300% 300% no-repeat;
+  filter:drop-shadow(0 4px 3px #5d362432);
+}
+.guise-leaf { display:grid; grid-template-columns:48px 1fr 48px; border-top:1px solid #bd9e66; }
+.guise-leaf button {
+  background:none; color:#e4d0ac; border:0; min-height:46px; padding:0;
+  display:flex; align-items:center; justify-content:center; gap:9px;
+  font:600 16px var(--serif); letter-spacing:.08em;
+}
+.guise-leaf [data-wear] {
+  background:linear-gradient(95deg,#b48d4c00,#ffe6b014,#b48d4c00); color:#fff0ca;
+}
+.guise-leaf button:hover { background-color:#36475a; }
+.guise-folio button:focus-visible { outline:2px solid #dabe85; outline-offset:-3px; }
+@media (max-width:720px) and (orientation:portrait), (max-width:519px) {
+  .modal-content.inn-wardrobe { width:min(100%,440px); }
+  .modal-content.inn-wardrobe .modal-body { grid-template-columns:100%; padding:16px; gap:16px; }
+  .guise-print { height:clamp(164px,68svh - 280px,min(100vw,425px)); }
+  .guise-leaf button { min-height:42px; }
+  .inn-wardrobe .guise-grid { width:min(100%,32svh,330px); }
+}
+@media (min-width:480px) and (max-height:530px) {
+  .modal-content.inn-wardrobe { width:min(100%,max(460px,135svh)); }
+  .modal-content.inn-wardrobe .modal-body { padding:12px 16px; grid-template-columns:.88fr 1fr; gap:18px; }
+  .modal-content.inn-wardrobe:not(:has(.collection)) .modal-header { min-height:48px; padding-block:6px; }
+  .guise-leaf button { min-height:36px; font-size:14px; }
+  .guise-print { height:max(150px,100svh - 168px); }
+  .inn-wardrobe .guise-name { line-height:1.8; font-size:11px; }
+  .inn-wardrobe .guise-grid { width:min(100%,100svh - 197px); gap:6px; }
+}
 .inn-field {
   display: flex; align-items: center; height: 54px; border-radius: 9px; padding: 0 4px 0 17px; gap: 12px; color: #a7bfd1;
   background: linear-gradient(0deg,#132231cf,#0c1520e0); border: 1px solid #435463; box-shadow: inset 0 2px 3px #0005;
@@ -114,7 +187,7 @@
   .inn-welcome { margin-inline-end: 4vw; }
 }
 @media (max-width: 720px), (max-aspect-ratio: 11/10) {
-  .inn-entry { flex-direction: column; justify-content: center; padding: clamp(156px, 32svh, 52vw) 0 24px; }
+  .inn-entry { flex-direction: column; justify-content: center; padding: clamp(165px, 27svh, 52vw) 0 24px; }
   .inn-picture { inset: 0 0 auto; height: clamp(270px,54svh,84vw);
     --focus-x: 50%; --focus-y: 31%; --cameo: clamp(104px, 21svh, 34vw); }
   .inn-picture[data-preview=flat] {
@@ -124,12 +197,40 @@
   .inn-welcome header { margin-bottom:18px; }
   .inn-welcome header p { margin-top: 2px; }
   .inn-welcome form { gap:11px; }
-  .guise-grid { gap:7px; }
   .guise-title { margin-bottom:9px; }
   .inn-welcome form .guise { margin-bottom:7px; }
   .inn-field { height:48px; }
   .inn-enter { min-height:50px; }
   .inn-welcome footer { font-size:12px; margin-top:19px; gap:5px; }
+}
+/* Keep three rows of portraits and the entry controls within thumb reach. */
+@media (max-height:740px) {
+  .inn-welcome header { margin-bottom:10px; }
+  .inn-welcome form { gap:8px; }
+  .inn-welcome form .guise { margin-bottom:0; }
+  .inn-welcome .guise-grid .inn-art { max-width:clamp(44px,8svh,62px); }
+  .inn-welcome .guise-title { margin-bottom:6px; }
+  .inn-enter, .inn-welcome .inn-field { min-height:44px; height:44px; margin-top:0; }
+  .inn-welcome footer { margin-top:12px; }
+}
+@media (max-width:720px), (max-aspect-ratio:11/10) {
+  .inn-welcome .guise-grid .inn-art { max-width:clamp(42px,13svh - 34px,110px); }
+}
+@media (max-height:620px) and (orientation:portrait) {
+  .inn-welcome h1 { font-size:32px; line-height:1.1; }
+  .inn-welcome header p { display:none; }
+}
+@media (min-width:480px) and (max-height:560px) and (orientation:landscape) {
+  .inn-welcome { width:clamp(420px,50vw,490px); }
+  .inn-welcome form { grid-template-columns:1fr 1.12fr; column-gap:14px; align-content:center; }
+  .inn-welcome form .guise { grid-row:1 / span 5; align-self:center; }
+  .inn-welcome .guise-grid { gap:5px; }
+  .inn-welcome .guise-title { display:none; }
+}
+@media (min-width:480px) and (max-width:720px) and (max-height:460px) {
+  .inn-welcome header { display:none; }
+  .inn-welcome form { row-gap:6px; }
+  .inn-welcome .guise-grid .inn-art { max-width:42px; }
 }
 .inn-picture:has(canvas) { pointer-events:auto; z-index:0; cursor:grab; touch-action:pan-y; }
 .inn-picture:active { cursor:grabbing; }
@@ -146,20 +247,25 @@
   }
 }
 
-@media(max-height:740px) {
-  .inn-welcome .guise-grid { grid-template-columns:repeat(8,minmax(0,1fr)); gap:5px; }
-  .inn-welcome .guise-grid button:nth-child(n) { grid-column:auto; border-radius:8px; }
-  .inn-welcome .guise-grid button[aria-pressed=true] i { width:15px; height:15px; }
+@media(max-width:430px), (max-height:470px) {
+  .modal-content.inn-wardrobe .modal-body { padding-inline:12px; }
+  .guise-grid button { border-radius:9px; padding-inline:1px; }
+  .guise-grid button[aria-pressed=true] i { width:16px; height:16px; }
 }
+@media (max-width:335px), (orientation:portrait) and (max-height:650px), (max-height:410px) {
+  .inn-wardrobe .guise-name { display:none; }
+}
+@media (orientation:portrait) and (max-height:650px) {
+  .guise-print { height:max(164px,68svh - 190px); }
+}
+@media (min-width:480px) and (max-height:410px) {
+  .inn-wardrobe .guise-grid { width:min(100%,100svh - 124px); }
+}
+
 
 .portrait.public-portrait.inn-art.fumo-art,
 .inn-picture.fumo-art[data-preview=pending]::before {
   background: url('/assets/tavern/ice-fumo.png') center / contain no-repeat;
-}
-
-.portrait.public-portrait.inn-art.miku-art,
-.inn-picture.miku-art[data-preview=pending]::before {
-  background: url('/assets/tavern/twin-miku.png') center / contain no-repeat;
 }
 
 /* Unseated visitors look into the same room the game uses. */

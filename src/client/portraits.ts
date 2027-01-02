@@ -1,4 +1,4 @@
-import { AVATARS, type Avatar } from "../shared/tavern";
+import { AVATARS, avatarForSeat, type Avatar } from "../shared/tavern";
 import type { RoleKey, ServantVariant } from "../shared/game";
 
 const roleCells: Record<RoleKey, number> = {
@@ -11,14 +11,14 @@ export function rolePortraitCell(role: RoleKey, servantVariant?: ServantVariant 
   return roleCells[role];
 }
 
-// Public portraits depend only on seat position, never on a secret role.
+// Unassigned seats use the same public costume as the 3D stage.
 export function seatPortraitCell(position: number): number {
-  return position % 10;
+  return AVATARS.indexOf(avatarForSeat(position));
 }
 
 export function seatPortraitMarkup(position: number, className = "", avatar?: Avatar): string {
-  const cell = avatar && AVATARS.includes(avatar) ? AVATARS.indexOf(avatar) : seatPortraitCell(position);
-  return `<span class="portrait public-portrait inn-art ${avatar === "ice" ? "fumo-art " : avatar === "twin" ? "miku-art " : ""}${className}" style="--portrait-x:${cell % 8 * 100 / 7}%;--portrait-y:${Math.floor(cell / 8) * 100}%" aria-hidden="true"></span>`;
+  const cell = avatar ? AVATARS.indexOf(avatar) : seatPortraitCell(position);
+  return `<span class="portrait public-portrait inn-art ${AVATARS[cell] === "ice" ? "fumo-art " : ""}${className}" style="--portrait-x:${(cell % 3) * 50}%;--portrait-y:${Math.floor(cell / 3) * 50}%" aria-hidden="true"></span>`;
 }
 
 export function portraitMarkup(cell: number, className = ""): string {

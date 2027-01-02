@@ -1,4 +1,6 @@
-export type TavernAction = "jump" | "land" | "step" | "fart" | "dice" | "pick" | "pour" | "clink";
+import type { Direction } from "./bartender";
+
+export type TavernAction = "shuffle" | "collect" | "card" | "jump" | "land" | "step" | "fart" | "dice" | "pick" | "pour" | "clink" | "open" | "close" | "switch";
 type Surface = "wood" | "felt" | "crate";
 export interface TavernSoundOptions {
   gain?: number;
@@ -14,6 +16,9 @@ const clamp = (n: number, low = 0) => Number.isFinite(n) ? Math.max(low, Math.mi
 
 // Dry duration, peak ceiling, RMS target. Leave room for simultaneous players.
 const levels: Record<TavernAction, [number, number, number]> = {
+  shuffle: [.89,.19,.026], collect: [.39,.14,.024],
+  card: [.27, .115, .018],
+  open: [.86, .12, .014], close: [.58, .15, .023], switch: [.23, .14, .018],
   step: [.21, .14, .022], land: [.29, .31, .047], jump: [.26, .24, .04],
   fart: [.72, .24, .048], dice: [1.15, .28, .029],
   pick: [.17, .085, .013], pour: [.59, .115, .019], clink: [.35, .083, .011],
@@ -67,6 +72,51 @@ function renderClip(ctx: BaseAudioContext, action: TavernAction, surface: Surfac
   }
 
   switch (action) {
+    case "shuffle":
+      for (let i=0;i<19;i++) {
+        const t=.025+i*.019+random(0,.008);
+        brush(t,.042,6500,1620,.42);
+        knock(t+.009,760+random(-95,95),.023,.14);
+      }
+      brush(.425,.24,3300,760,.36,.28);
+      knock(.683,205,.115,.44);
+      knock(.754,233,.078,.28);
+      break;
+    case "collect":
+      brush(0,.32,1100,5300,.55,.42);
+      knock(.296,312,.083,.33);
+      break;
+    case "card":
+      // Paper skimming over felt, with a short snap as the edge settles.
+      brush(0,.167,4400,1650,.54,.32);
+      knock(.109,349*pitch,.055,.18);
+      brush(.113,.052,6300,2100,.51);
+      brush(.151,.095,1820,560,.23);
+      break;
+    case "switch":
+      for (const at of [0,.044]) {
+        brush(at,.027,3800,1300,.59);
+        knock(at,565*pitch,.062,.68);
+        knock(at+.003,1923*pitch,.099,.28);
+      }
+      break;
+    case "open":
+    case "close": {
+      const opening = action === "open";
+      const latch = opening ? .012 : .455;
+      brush(latch,.058,3100,560,.82);
+      knock(latch,342*pitch,.118,.54);
+      knock(latch+.016,1640*pitch,.085,.28);
+      if (!opening) knock(latch-.016,108*pitch,.134,1.06);
+      // Small, uneven hinge pulses, falling in pitch under the load.
+      for (let i=0; i<10; i++) {
+        const at = (opening ? .096 : 0) + i*.035;
+        knock(at, (395-i*15)*pitch, .106, Math.sin(i*.31)*.135, .06);
+        brush(at,.07,1600,210,.1);
+      }
+      if (opening) brush(.108,.742,180,520,.26,.46);
+      break;
+    }
     case "step":
     case "land": {
       const heavy = action !== "step";
@@ -177,10 +227,113 @@ export class TavernSound {
   private clips = new Map<string, AudioBuffer>();
   private variants = new Map<string, number>();
   private armed = false;
+  private draft?: {source:AudioBufferSourceNode; volume:GainNode; pan:StereoPannerNode};
+  private windBuffer?: AudioBuffer;
+
+  // One looping sound for the strongest draught, regardless of how many
+  // windows are open. The room handles distance and the camera handles pan.
+  wind(strength: number, pan = 0) {
+    const ctx = this.context;
+    if (!ctx || !this.output || !this.enabled || document.hidden) return;
+    if (!this.draft && strength > .01) {
+      if (!this.windBuffer) {
+        const buffer = ctx.createBuffer(1,rate*6,rate);
+        const data = buffer.getChannelData(0);
+        let air=0, slow=0;
+        for (let i=0;i<data.length;i++) {
+          const phase = tau*i/data.length;
+          const gust = .6+.18*Math.sin(2*phase)+.15*Math.sin(5*phase);
+          air += (.063+.096*gust)*(random(-1,1)-air);
+          slow += .029*(air-slow);
+          data[i]=(air-slow)*gust*.16*Math.min(1,i/240,(data.length-1-i)/240);
+        }
+        this.windBuffer=buffer;
+      }
+      const source=ctx.createBufferSource(), volume=ctx.createGain(), stereo=ctx.createStereoPanner();
+      source.buffer=this.windBuffer; source.loop=true; volume.gain.value=0;
+      source.connect(volume).connect(stereo).connect(this.output);
+      source.start();
+      this.draft={source,volume,pan:stereo};
+    }
+    const draft=this.draft;
+    if (!draft) return;
+    if (strength<=0 && draft.volume.gain.value<.0005) {
+      this.stopWind();
+      return;
+    }
+    draft.volume.gain.setTargetAtTime(clamp(strength),ctx.currentTime,.18);
+    draft.pan.pan.setTargetAtTime(clamp(pan,-1),ctx.currentTime,.12);
+  }
+
+  stopWind() {
+    if (!this.draft) return;
+    this.draft.source.stop();
+    this.draft.source.disconnect();
+    this.draft=undefined;
+  }
 
   get enabled() { return this.armed && this.context?.state === "running"; }
 
+  private cueKey = "";
+  private speech?:AudioBufferSourceNode;
+  private prompt?: {cue:Direction["cue"]; start:number};
+  private muted = false;
+
+  // Browser audio must start on a real interaction. A deliberate mute always wins.
+  unlock() {
+    if (this.muted || this.armed || typeof AudioContext === "undefined") return;
+    void this.toggle().catch(() => {});
+  }
+
+  private hush() {
+    if (!this.speech) return;
+    this.speech.stop();
+    this.speech.disconnect();
+    this.voices.delete(this.speech);
+    this.speech = undefined;
+  }
+
+  guide(cue?:Direction["cue"], phase="") {
+    const key = cue ? phase + ":" + cue : "";
+    if (this.cueKey === key) return;
+    this.cueKey = key;
+    this.hush();
+    this.prompt = cue ? {cue,start:performance.now()} : undefined;
+    if (this.enabled && cue) void this.speak(cue);
+  }
+
+  // Only public steps request audio. Never fetch a cue based on a private role.
+  private async speak(cue:Direction["cue"]) {
+    const ctx = this.context, current = this.prompt;
+    if (!ctx || !this.output || !current || document.hidden) return;
+    try {
+      const url = "/assets/host/" + cue + ".m4a";
+      let buffer = this.clips.get(url);
+      if (!buffer) {
+        const response = await fetch(url);
+        if (!response.ok) return;
+        buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+        this.clips.set(url,buffer);
+      }
+      const due = current.start - performance.now();
+      if (current !== this.prompt || !this.enabled || document.hidden || due < (cue === "shuffle" ? -420 : -1900)) return;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.output);
+      this.voices.add(source);
+      this.speech = source;
+      source.onended=()=>{
+        this.voices.delete(source);
+        if (this.speech === source) this.speech = undefined;
+        source.disconnect();
+      };
+      source.start(ctx.currentTime);
+    } catch { /* Captions and controls remain usable if the browser can't decode AAC. */ }
+  }
+
   private stop = () => {
+    this.speech = undefined;
+    this.stopWind();
     for (const source of this.voices) {
       source.stop();
       source.disconnect();
@@ -194,6 +347,7 @@ export class TavernSound {
 
   async toggle() {
     if (this.armed && this.context) {
+      this.muted=true;
       this.armed = false;
       document.removeEventListener("visibilitychange", this.visibilityChanged);
       this.stop();
@@ -207,10 +361,13 @@ export class TavernSound {
       limiter.connect(ctx.destination);
       ctx.onstatechange = () => { if (ctx.state !== "running") this.stop(); };
     }
+    this.muted = false;
     this.armed = true;
     document.addEventListener("visibilitychange", this.visibilityChanged);
     try {
+      const pending = this.prompt;
       await this.context.resume();
+      if (pending && pending === this.prompt) void this.speak(pending.cue);
     } catch (error) {
       this.armed = false;
       document.removeEventListener("visibilitychange", this.visibilityChanged);

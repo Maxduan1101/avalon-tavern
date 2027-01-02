@@ -53,21 +53,25 @@
 .inn-book .lobby-info { display:none; }
 .inn-book .history-list { overflow: visible; max-height: none; }
 .inn-book .lobby-roster .btn { margin:16px 0; }
+.npc-seats { display:flex; gap:8px; margin-bottom:8px; }
+.npc-seats button {
+  display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  min-height:40px; padding:0 14px; border-radius:8px; border:1px solid #d9bf995e;
+  background:#d9bf990b; color:var(--toast); font:600 14px var(--serif);
+}
+.npc-seats button:hover { background:#d9bf991f; }
 .inn-book .table-rules { margin:0 0 20px; max-height:none; overflow:visible; }
 .inn-book .table-rules summary { cursor:pointer; color:#e6cfac; font: 600 17px var(--serif); margin-bottom:12px; }
 .inn-book .table-rules p { line-height:1.8; margin-bottom:10px; }
 .inn-book .profile-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; margin:15px 0; }
 .inn-book .table-rules select, .inn-book .table-rules input { margin-top:5px; background-color:#101925; }
-.inn-wardrobe .modal-body { padding-bottom: 30px; }
 .inn-wardrobe .guise-grid .inn-art { height:auto; }
 
 /* Stage coordinates refer to the available viewport after the game controls. */
 .inn-play {
   --stage-h: max(418px, 100svh - var(--cap) - var(--deck) - var(--track));
   margin: 0 auto; display: grid; align-items:center; justify-items:center;
-  grid-template-columns: minmax(0,1fr) minmax(255px, min(28vw,340px));
-  grid-template-areas: "quests quests" "stage panel" "tricks tricks" "keys keys";
-  grid-template-rows: auto 1fr auto auto; max-width:1600px; padding: 0 3vw 12px;
+  max-width:1600px; padding: 0 3vw 12px;
 }
 [data-phase=lobby] .inn-play {
   grid-template-columns:auto auto; grid-template-areas: "stage stage" "tricks panel" "keys panel";
@@ -125,6 +129,16 @@
 }
 .inn-line { display:flex; align-items:center; gap:4px; justify-content:center; }
 .inn-line svg { fill:#e69f2b; color:#ffda7d; }
+.inn-line .inn-npc { color:#a1cac9; font:600 9px/1 system-ui; }
+.inn-tally { display:inline-flex; gap:.48em; align-items:center; font:600 12px/1.5 system-ui; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.inn-tally b:first-child { color:#ffda83; }
+.inn-tally b:last-child { color:#fba6b0; }
+.roster-row .inn-tally { margin-left:.8em; }
+.roster-row .portrait.inn-art { width:52px; height:52px; }
+.result-player .inn-tally { position:absolute; inset:0 0 auto; font-size:clamp(10px,1.1vw,13px); background:linear-gradient(#080e16ed,#080e16a3 65%,transparent); padding:3px 0 9px; justify-content:center; }
+.inn-ledger { margin:6px 0 14px; }
+.inn-ledger summary { cursor:pointer; font:600 15px var(--serif); color:#e6cfac; }
+.inn-ledger > div { display:flex; justify-content:space-between; gap:8px; border-bottom:1px solid #c9a45c24; padding:6px 0; color:#efe5cd; font-size:14px; overflow-wrap:anywhere; }
 .inn-line .seat-self { background:#ffcf78; color:#442206; font:bold 11px/16px system-ui; text-shadow:none; border:0; border-radius:4px; padding:0 3px; height:auto; }
 .inn-seat .inn-line .player-name { color:#f1f6fc; margin:0; line-height:1.35; height:auto; background:none; font-size:clamp(13px,1.6cqw,16px); font-weight:600; }
 .inn-room .inn-tag .player-status { display:block; font-size:12px; color:#b9c8d4; line-height:1.35; height:auto; background:none; }
@@ -138,7 +152,10 @@
 .inn-seat .seat-selected,.inn-seat .seat-speaking { right:0; bottom:24%; width:clamp(17px,3cqw,26px); height:auto; aspect-ratio:1; background:#148271; }
 .inn-seat .vote-token { left:12%; top:26%; }
 .inn-seat .seat-reticle { z-index:1; }
-.inn-play .round-table { grid-area:stage; max-width:100%; width:min(100%,590px); }
+.inn-play .round-table {
+  grid-area:stage; width:min(100%,590px); min-height:0; max-height:100%;
+  overflow:auto; align-content:safe center;
+}
 
 /* Table controls and the captain's panel */
 .inn-controls { grid-area:tricks; display:flex; align-items:center; gap:16px; }
@@ -193,7 +210,7 @@
 .inn-room .btn.btn-primary { margin:0; min-height:48px; font-size:17px; text-align:center; }
 .inn-room .inn-lobby .btn { min-width:clamp(135px,14vw,210px); height:58px; font-size:19px; }
 .inn-lobby .btn:disabled { opacity:.78; filter:saturate(.68); cursor:not-allowed; }
-.inn-actions .action-panel:not(.game-settlement) { border-radius:12px; box-shadow:0 6px 24px #10060588; background:var(--glass); border:1px solid var(--trim); padding:18px; }
+.inn-actions .action-panel:not(.game-settlement) { border-radius:12px; box-shadow:0 6px 24px #10060566; background:var(--glass); border:1px solid var(--trim); padding:12px; }
 .inn-actions .btn[data-action=withdraw] { width:100%; margin-top:10px; color:#ffe1a4; border-radius:8px; background:#322016; }
 .inn-actions .vote-buttons .btn,.inn-actions .mission-buttons .btn { padding:10px 5px; border-radius:7px; }
 .inn-actions .team-candidates { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
@@ -213,7 +230,16 @@
 .inn-quests .quest-status { width:32px; height:32px; margin:0; }
 .inn-quests .quest-status svg { width:16px; }
 .inn-quests .quest-index,.inn-quests .quest-team { font:600 12px/1.6 system-ui; }
-.inn-room[data-phase=result] .inn-play { grid-template-columns:100%; grid-template-areas:"quests" "panel" "stage"; }
+.inn-room[data-phase=result] .inn-play {
+  max-width:none; grid-template-columns:100%; grid-template-areas:"quests" "panel" "stage";
+  padding-inline:clamp(8px,1.4vw,24px);
+}
+.inn-room[data-phase=result] .result-roster { max-width:1500px; margin-inline:auto; }
+.inn-room[data-phase=result] .settlement-actions {
+  position:sticky; bottom:max(8px,env(safe-area-inset-bottom)); z-index:1;
+  width:fit-content; max-width:100%; margin-inline-end:0; gap:8px;
+}
+.inn-room .settlement-actions .btn { width:auto; padding-inline:clamp(10px,3vw,28px); }
 .inn-room[data-phase=result] .inn-actions .game-settlement { min-height:auto; padding:24px 0; }
 .inn-room[data-phase=result] .settlement-reason { padding:7px 14px; border-radius:8px; background:#190f0bd9; line-height:1.55; text-wrap:balance; }
 .inn-room[data-phase=result] .inn-stage { margin-top:25px; }
@@ -241,8 +267,7 @@
   .inn-room .inn-play {
     --stage-h: clamp(346px, 100svh - var(--cap) - var(--deck) - var(--track), 115vw);
     padding:0 2vw calc(8px + env(safe-area-inset-bottom,0px));
-    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto auto;
-    grid-template-areas: "quests" "stage" "panel" "tricks"; row-gap:4px;
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; row-gap:4px;
   }
   .inn-room[data-phase=lobby] .inn-play { grid-template-areas:"stage" "tricks" "panel"; }
   .inn-room .inn-stage { width:min(100%, var(--stage-h)*1.55); }
@@ -258,7 +283,7 @@
   .inn-line .seat-self { font-size:10px; line-height:13px; padding:0 2px; }
   .inn-room .inn-tag .player-status { font-size:10px; }
   .inn-room .inn-controls,.inn-room .inn-actions { justify-self:center; }
-  .inn-room .inn-actions { width:min(100%,520px); }
+  .inn-room[data-phase=lobby] .inn-actions { width:min(100%,520px); }
   .inn-room .inn-shortcuts { display:none; }
   .inn-controls { width:min(100%,520px); margin: 8px auto; justify-content:center; }
   .inn-tricks { flex:1; gap:5px; }
@@ -271,15 +296,8 @@
   .inn-quests .quest-status { width:26px; height:26px; }
   .inn-quests .quest-index,.inn-quests .quest-team { font-size:10px; }
   .inn-quests >strong { font-size:11px; max-width:38px; text-align:center; white-space:normal; }
-  .inn-actions .action-panel:not(.game-settlement) { padding:9px 12px; }
-  .inn-actions .action-content .team-candidates { display:none; }
-  .inn-actions .action-content:has(.team-candidates) { display:grid; grid-template-columns:1fr auto; gap:3px 6px; align-items:center; }
-  .inn-actions .draft-summary,.inn-actions .launch-status { grid-column:1; margin:0; line-height:1.4; font-size:12px; }
-  .inn-actions [data-action=propose] { width:auto; grid-column:2; grid-row:1/3; padding:8px 13px; }
-  .inn-actions .vote-buttons,.inn-actions .mission-buttons,.inn-actions .vote-progress-container { margin:6px 0 0; }
   .inn-actions .vote-progress-text { font-size:11px; margin:0; }
   .inn-actions .btn[data-action=withdraw] { margin-top:5px; min-height:40px; padding:6px; }
-  .inn-actions .speech-roster { max-height:80px; overflow:auto; }
 }
 @media (max-width: 610px) {
   .inn-logo { display:none; }
@@ -340,7 +358,7 @@
   .inn-seat .leader .inn-line svg { display:block; }
   .inn-seat .leader .inn-line:has(.seat-self) svg { display:none; }
   .inn-room[data-phase=lobby] .inn-play { --stage-h: clamp(322px,100svh - 279px,129vw); }
-  .inn-room:not([data-phase=lobby]) .inn-play { --stage-h:clamp(322px,100svh - 408px,115vw); }
+  .inn-room[data-phase=result] .inn-play { --stage-h:clamp(322px,100svh - 408px,115vw); }
 }
 @media (prefers-reduced-motion: reduce) {
   .inn-room .inn-actor,.inn-fx *,.inn-room .inn-art { animation:none; }
@@ -364,7 +382,7 @@
 .instant-strike select { flex:1; min-width:0; border-radius:7px; padding:6px; font-size:14px; }
 .instant-strike .btn { flex:none; border-radius:7px; gap:5px; padding:8px 12px; font-size:14px; }
 
-.inn-camera, .inn-hint, .inn-tricks button[data-camera], .inn-world, .orbit-hint { display:none; }
+.inn-serve, .inn-hint, .inn-tricks button[data-camera], .inn-world, .orbit-hint { display:none; }
 [data-fx=dice] .inn-fx {
   display:flex; gap:.15em; justify-content:center; align-items:center;
   inset:-18% auto auto 80%; background:#fff1cb; border:2px solid #fcb53d;
@@ -372,7 +390,7 @@
 }
 [data-fx=dice] .inn-fx svg { width:.86em; height:.86em; }
 [data-fx=dice] .inn-fx b { position:static; text-shadow:none; }
-@media(min-width:801px) and (orientation:landscape) {
+@media(min-width:801px) and (min-height:561px) and (orientation:landscape) {
   .inn-actions .action-panel:has(.team-candidates) .action-content { display:flex; flex-direction:column; gap:9px; align-items:stretch; }
   .inn-actions .action-panel .team-candidates { margin:0; grid-template-columns:repeat(2,minmax(0,1fr)); }
   .inn-actions .team-candidate { background:#19293a; border-color:#435661; grid-template-columns:30px minmax(0,1fr) 17px; }
@@ -382,6 +400,14 @@
   .inn-actions .team-candidate .candidate-name { color:#ffe7bf; }
   .inn-actions .launch-status { color:#f5cf88; }
 }
+@media (min-width:801px) and (min-height:561px) and (max-height:740px) and (orientation:landscape) {
+  /* Keep the submit button in view on a short laptop screen, even for a
+     ten-seat captain with the extra draw action. Only the roster scrolls. */
+  .inn-actions .action-panel:has(.team-candidates) .action-content { gap:5px; }
+  .inn-actions .action-panel .draft-summary { display:flex; margin:0; gap:8px; font-size:12px; }
+  .inn-actions .selected-names { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .inn-actions .team-candidate { height:38px; padding-block:3px; }
+}
 
 .inn-controls [data-move=jump] { background:linear-gradient(#294354d6,#0e212dd9); border-color:#86bbce80; }
 @media (pointer:coarse) and (min-width:801px) and (orientation:landscape) {
@@ -389,33 +415,115 @@
 }
 
 /* Night ritual, revolver and next-round ready (flat HTML table). */
-.inn-prompt{position:absolute;left:1%;top:1%;z-index:1;max-width:min(26%,300px);padding:.35rem .6rem;border-radius:8px;background:#1c0e08d9;border:1px solid #a1683766;color:#d9e6ed;font-size:clamp(11px,1.25cqw,14px);line-height:1.45;text-align:left;pointer-events:none}
-.inn-prompt strong{display:block;color:#f3e1c4;font-family:var(--serif);letter-spacing:.06em}
-.inn-prompt span{display:block}
-.flame-list{list-style:none;margin:.5rem 0;padding:0;display:grid;gap:.3rem}
-.flame-item{display:flex;align-items:center;gap:.45rem}
+.flame-list{margin:.5rem 0;padding:0;display:grid;gap:.3rem;text-align:left}
+.flame-list dd{margin:0;overflow-wrap:anywhere}
 .flame-dot,.seat-flame{width:.7rem;height:.7rem;border-radius:50%;background:var(--flame,#e9b949);box-shadow:0 0 8px var(--flame,#e9b949)}
 .flame-name{font-weight:600}
-.flame-label{opacity:.8;font-size:.85em}
+.flame-label{display:flex;align-items:center;gap:.45rem;font-size:13px;color:#dae5ee}
 .flame-red{--flame:#d8452f}
 .flame-blue{--flame:#4b9fe0}
 .flame-gold{--flame:#e9b949}
 .seat-flame{position:absolute;left:50%;top:4%;transform:translateX(-50%);z-index:3}
-.role-card-display.face-down{cursor:pointer;border-style:dashed;border-color:#a1683799;background:repeating-linear-gradient(135deg,#2a160f,#2a160f 10px,#331b12 10px,#331b12 20px)}
-.role-card-display.face-down:hover,.role-card-display.face-down:focus-visible{border-color:var(--gold-bright);outline:none}
+.role-card-display.face-down{cursor:default;display:grid;justify-items:center;gap:8px;padding:20px;border-style:dashed;border-color:#a1683799;background:repeating-linear-gradient(135deg,#2a160f,#2a160f 10px,#331b12 10px,#331b12 20px)}
+.role-card-display.face-down .role-name{margin:0}
+.role-card-display.face-down[role=button]{cursor:pointer}
+.role-card-display.face-down[role=button]:is(:hover,:focus-visible){border-color:var(--gold-bright);outline:none}
 .role-card-back{display:grid;place-items:center;color:#c98f4a}
-.night-ritual .night-note{margin:.2rem 0 .6rem;line-height:1.6}
-.night-count{margin:.6rem 0 0;opacity:.85;font-size:.9rem}
-.draw-gun{margin:0 0 .8rem;padding:.6rem .7rem;border:1px solid #d8452f80;border-radius:8px;background:#2a120e}
-.draw-gun-warning{margin:0 0 .5rem;line-height:1.6;color:#ffc9b8}
-@media (max-width:800px), (orientation:portrait) {
-  .inn-room .inn-play:has(.draw-gun) { --deck:calc(318px + env(safe-area-inset-bottom,0px)); }
-  .inn-actions .draw-gun { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; margin-bottom:6px; padding:7px; }
-  .inn-actions .draw-gun-warning { margin:0; text-align:left; font-size:12px; line-height:1.45; }
-  .inn-actions [data-action=draw-gun] { min-height:44px; padding:8px; font-size:13px; }
+.inn-actions .stage-wait,.night-status,.night-ritual .flame-list {
+  width:fit-content; max-width:100%; margin:0 0 0 auto; padding:8px 12px; border-radius:9px;
+  background:#09131edd; border:1px solid #a8bac64d; color:#f3e1c4; font-size:14px; overflow-wrap:anywhere;
 }
+.inn-actions .stage-wait { display:grid; gap:3px; }
+.inn-actions .game-timer + .stage-wait { margin-top:6px; }
+.inn-actions .night-ritual { display:grid; justify-items:end; gap:8px; padding:4px 0 6px; }
+.inn-actions .night-ritual .btn {
+  margin:0; min-height:48px; width:clamp(104px,11vw,124px); padding:8px 12px;
+  font-size:17px; letter-spacing:.12em; touch-action:manipulation;
+}
+.inn-actions .vote-team { color:var(--parchment); font-size:14px; }
+.inn-actions .current-speaker { color:var(--gold-bright); }
+.inn-actions:has(> [data-action=draw-gun]) { display:flex; flex-direction:column; }
+.inn-actions .btn[data-action=draw-gun] { flex:none; margin:0 0 8px auto; border-radius:8px; }
 .settlement-ready-note{margin:.5rem 0 0;opacity:.85;font-size:.9rem;line-height:1.5}
 [data-action="ready"][aria-pressed="true"]{border-color:#a0efb3;box-shadow:0 0 10px #a0efb355}
+
+/* Keep the right-hand actions outside the stage. The camera and picking both
+   use the stage's actual bounds, including when the phone rotates mid-turn. */
+.inn-room:not([data-phase=lobby],[data-phase=result]) .inn-play {
+  --rail: clamp(220px,27vw,340px);
+  --gutter: clamp(8px,1.4vw,24px);
+  max-width:none; height:calc(100dvh - var(--cap));
+  padding:0 max(var(--gutter),env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(var(--gutter),env(safe-area-inset-left));
+  grid-template-columns:minmax(0,1fr) var(--rail);
+  grid-template-rows:var(--track) minmax(0,1fr) auto;
+  grid-template-areas:"quests quests" "stage panel" "stick tricks";
+  gap:6px;
+}
+.inn-room:not([data-phase=lobby],[data-phase=result]) .inn-stage { width:100%; height:100%; }
+.inn-room:not([data-phase=lobby],[data-phase=result]) .inn-actions {
+  justify-self:end; width:100%; min-height:0; max-height:100%;
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
+.inn-room:not([data-phase=lobby]) .inn-controls { display:contents; }
+.inn-room:not([data-phase=lobby]) .inn-play:has([data-stick]) { touch-action:none; }
+.inn-room:not([data-phase=lobby]) .inn-stick { grid-area:stick; place-self:end start; }
+.inn-room:not([data-phase=lobby]) .inn-tricks {
+  grid-area:tricks; place-self:end; width:min(100%,224px); justify-content:end;
+}
+.inn-room:not([data-phase=lobby]) .inn-tricks button { min-width:0; flex:1; max-width:68px; }
+.inn-actions .action-content:has(.vote-progress-container,.speech-roster) { display:flex; flex-direction:column; gap:6px; }
+.inn-actions .action-content :is(.mission-buttons,.vote-buttons,.vote-progress-container) { margin:0; }
+.inn-actions .action-content > .btn:not([data-action=propose]) { width:100%; margin:0; }
+.inn-actions .action-panel:has(.team-candidates,.speech-roster) {
+  min-height:0; max-height:100%; display:flex; flex-direction:column;
+}
+.inn-actions .action-content:has(.team-candidates,.speech-roster) { min-height:0; }
+.inn-actions :is(.team-candidates,.speech-roster,.flame-list) { overflow:auto; scrollbar-width:thin; }
+.inn-actions .flame-list { max-height:18dvh; }
+.inn-actions .speech-roster { max-height:25dvh; }
+@media (max-width:680px) and (orientation:portrait), (max-width:530px) {
+  /* The table keeps the whole phone width. The stick gets its own space to
+     the left of the action card and movement buttons. */
+  .inn-room:not([data-phase=lobby],[data-phase=result]) .inn-play {
+    --rail:min(62vw,300px);
+    grid-template-areas:"quests quests" "stage stage" "stick panel" "stick tricks";
+    grid-template-rows:var(--track) minmax(0,1fr) auto auto;
+  }
+  .inn-room:not([data-phase=lobby],[data-phase=result]) .inn-actions { max-height:50dvh; }
+  /* Keep the camera still when a completed night gesture disappears. */
+  .inn-room[data-phase=reveal] .inn-actions { min-height:58px; }
+  .inn-room:not([data-phase=lobby]) .inn-stick { --diameter:clamp(80px,28vw,110px); }
+}
+@media (max-height:560px) and (min-width:531px) and (orientation:landscape) {
+  .inn-room:not([data-phase=lobby],[data-phase=result]) .inn-play {
+    --track:60px; --rail:clamp(202px,32vw,280px);
+    grid-template-areas:"quests panel" "stage panel" "stick tricks";
+  }
+  .inn-room:not([data-phase=lobby]) .inn-stick { --diameter:66px; }
+  .inn-room:not([data-phase=lobby]) .inn-tricks button { height:48px; min-height:44px; }
+  .inn-play .round-table { gap:4px; padding:6px; }
+  .inn-play .round-table :is(.outcome-emblem,.proposal-seal,.proposal-caption) { display:none; }
+  .inn-play .round-table h2 { font-size:20px; }
+  .inn-play .outcome-card { flex-basis:42px; gap:2px; }
+  .inn-play .round-table :is(.outcome-score,.outcome-cards,.proposal-team-list,.outcome-progress) { margin:0; }
+}
+@media (max-width:800px),(max-height:560px),(orientation:portrait) {
+  .inn-actions .action-panel:not(.game-settlement) { padding:9px; }
+  .inn-actions .action-content .btn { padding:7px; min-height:44px; font-size:14px; }
+  .inn-actions .action-panel:has(.team-candidates) .action-content {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 6px; align-items:center;
+  }
+  .inn-actions .action-content .team-candidates { display:none; }
+  .inn-actions .draft-summary,.inn-actions .launch-status { grid-column:1; margin:0; line-height:1.4; font-size:12px; }
+  .inn-actions .action-panel [data-action=propose] { grid-area:1/2/3/3; width:auto; }
+  .inn-actions .speech-roster { max-height:74px; margin:0; }
+  .inn-actions .speech-summary { gap:6px; }
+  .inn-actions .assassin-target { margin:0; }
+  .inn-actions .vote-team { max-height:3.2em; overflow:auto; }
+}
+@media (max-height:700px) {
+  .inn-actions .flame-list { max-height:min(35dvh,130px); }
+}
 
 /* Pre-match rule editor (private table). */
 .table-rules{margin:.7rem 0;line-height:1.6}
@@ -425,3 +533,85 @@
 .profile-grid label{display:block}
 .profile-grid input:not([type=checkbox]),.profile-grid select,.table-rules select{width:100%;padding:.5rem;min-height:36px}
 .table-rules button{margin-top:.6rem}
+
+/* The eye is a local prompt. Everyone hears the same roll call. */
+.inn-actions .night-ritual .btn[data-action=rise] {
+  min-height:58px; width:min(100%,164px); font-weight:800; letter-spacing:.07em;
+  background:linear-gradient(135deg,#fff8ce,#ffd580 64%,#f3b95a); color:#30200f;
+  border:1px solid #ffeabe; box-shadow:inset 0 0 0 3px #b8733255,0 2px 18px #ffc3624d;
+}
+.night-ritual [data-action=rise]::before {
+  content:""; width:19px; height:19px; flex:none; display:inline-block; margin-right:3px;
+  border:2px solid currentColor; border-radius:80% 0; transform:rotate(45deg);
+  background:radial-gradient(circle,currentColor 37%,transparent 42%);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .night-ritual [data-action=rise] { animation:lantern 1.7s ease-in-out infinite alternate; }
+  @keyframes lantern { to { box-shadow:inset 0 0 0 3px #b8733244,0 0 0 4px #fabc5a55,0 0 20px #ffb13b99; } }
+}
+.inn-actions .night-ritual .btn[data-action=lower] { width:min(100%,152px); letter-spacing:.04em; }
+.dm-face { color:#ffe5b9; font:600 18px var(--serif); padding:8px; background:#07121ef2; border-radius:8px; }
+.dm-face .role-art { display:block; width:86px; height:108px; margin:0 auto 7px; }
+.inn-room .inn-actions .action-content .btn.ballot-face {
+  position:relative; flex:1 1 82px; max-width:98px; min-width:0; min-height:clamp(74px,13vh,120px);
+  display:flex; flex-direction:column; gap:4px; align-items:center; justify-content:center;
+  color:#ffedc3; background:linear-gradient(145deg,#29645b,#103331);
+  border-radius:7px; border:1px solid #d0ad6c; font:600 16px var(--serif);
+  box-shadow:inset 0 0 0 3px #061e26a6,inset 0 0 0 4px #e5c89094,0 3px 6px #0004;
+}
+.inn-room .inn-actions .btn.ballot-face.btn-reject { background:linear-gradient(145deg,#8a424d,#3b1523); }
+.inn-actions .ballot-face .btn-icon { display:flex; }
+.inn-actions .ballot-face:disabled { opacity:.52; filter:grayscale(.9); cursor:not-allowed; }
+.inn-actions .ballot-face:is(:hover,:focus-visible):enabled { filter:brightness(1.25); }
+
+.inn-actions .action-content :is(.mission-buttons,.vote-buttons) {
+  width:100%; display:flex; align-self:center; justify-content:center;
+}
+.inn-room[data-world] .inn-actions .action-content .btn.ballot-face {
+  min-height:48px; flex-direction:row; column-gap:6px; font-size:15px;
+}
+
+/* A pair of brass push switches for voting. Only the colour of the final
+   lamps is shared, and then only for open ballots. */
+.inn-room .inn-actions .action-content .btn.vote-lamp {
+  --lens:#28d99a; --rim:#0c4638; display:inline-flex; flex:0 1 115px; align-items:center;
+  justify-content:center; gap:7px; min-height:52px; padding:5px 7px; letter-spacing:.04em;
+  color:#f2dfbb; background:linear-gradient(#263847,#0d1723); border:1px solid #aa895c;
+  border-radius:9px; font-size:16px; box-shadow:inset 0 0 0 2px #101923,0 3px 4px #0006;
+}
+.inn-room .inn-actions .action-content .btn.vote-lamp.red { --lens:#ff6958; --rim:#62161b; }
+.vote-lamp i, .inn-seat .vote-token:is(.approve,.reject) {
+  display:grid; place-items:center; width:30px; height:30px; border-radius:50%; color:white;
+  border:2px solid #f2cb8a; background:radial-gradient(ellipse at 42% 24%,#fff9,transparent 40%),
+    radial-gradient(circle,var(--lens) 20%,var(--rim) 78%);
+  box-shadow:0 0 0 2px #0d1219,0 0 11px color-mix(in srgb,var(--lens) 55%, transparent);
+}
+.inn-seat .vote-token.approve { --lens:#22dc8e; --rim:#07342b; }
+.inn-seat .vote-token.reject { --lens:#fa5946; --rim:#5d161c; }
+.vote-lamp:hover i { filter:brightness(1.22); }
+.vote-lamp:active i { transform:scale(.93); }
+.lamp-tally { display:none; }
+.inn-room[data-unfolding] :is(.inn-header,.inn-quests,.inn-actions,.inn-controls,.inn-interact) { visibility:hidden; }
+.inn-room[data-unfolding][data-flat] .mission-outcome {
+  border:none; background:none; box-shadow:none;
+}
+.inn-room[data-unfolding][data-flat] .mission-outcome > :not(.outcome-cards) { visibility:hidden; }
+.inn-room[data-flat] .mission-outcome .outcome-cards { display:flex; flex-wrap:wrap; justify-content:center; }
+.inn-room[data-flat] .mission-outcome .outcome-card {
+  position:relative; animation:none; flex:0 0 clamp(43px,13vw,83px); aspect-ratio:.69;
+}
+.inn-room[data-unfolding][data-flat] .mission-outcome .outcome-card {
+  animation:turn-proof var(--turn) var(--flip) both ease-in-out;
+}
+.inn-room[data-unfolding][data-flat] .mission-outcome .outcome-card::after {
+  content:"✧"; position:absolute; inset:-1px; display:grid; place-items:center; font-size:2em;
+  background:radial-gradient(#842535,#3a1426); color:#d5ac73; border-radius:inherit;
+  box-shadow:inset 0 0 0 2px #b5935e,inset 0 0 0 4px #39201f,inset 0 0 0 5px #b5935e;
+  animation:proof-back var(--turn) var(--flip) both;
+}
+@keyframes turn-proof { 0%,100% { transform:scaleX(1) } 50% { transform:scaleX(.008) translateY(-8px) } }
+@keyframes proof-back { 0%,49.99% { opacity:1 } 50%,100% { opacity:0 } }
+@media(max-width:380px),(max-height:450px) {
+  .inn-room .inn-actions .action-content .btn.vote-lamp { gap:4px; padding:5px; font-size:14px; }
+  .vote-lamp i { width:25px; height:25px; }
+}

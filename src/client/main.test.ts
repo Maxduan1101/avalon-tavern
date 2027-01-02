@@ -720,6 +720,28 @@ describe("Table theme phase controls", () => {
     handlers.get("room:state")!({ ...state, players: state.players.map(p => p.id === "p-host" ? { ...p, connected: false } : p) });
     clicks.get("candidate-p-host")!();
     expect(app.innerHTML).toContain("已选 0 / 2 人");
+    expect(socket.emit.mock.calls.map(([event, payload]) => [event, payload])).toEqual(
+      [[2], [2, 0], [0]].map(seats => ["team:draft", { phaseId: state.phaseId, questIndex: 0, seats }]));
+  });
+
+  it("shows another captain's picks without controls, ignores stale previews and resets the rack on rotation", async () => {
+    await import("./main");
+    const state = { ...roomState(), phase: "team" as const, leaderId: "p-host", teamSize: 2 };
+    handlers.get("room:state")!(state);
+    handlers.get("player:privateState")!(privatePlayer({ canPropose: false }));
+    const preview = { phaseId: state.phaseId, questIndex: 2, seats: [3, 1] };
+    handlers.get("team:draft")!(preview);
+    expect(app.innerHTML).toContain("任务 3 · 已选 2/3 人");
+    expect(app.innerHTML).toContain('title="P4 · 任务队员"');
+    expect(app.innerHTML).not.toContain('data-action="propose"');
+    expect(app.innerHTML).not.toContain('data-quest-index=');
+    handlers.get("room:state")!({ ...state, players: state.players.map((p, i) => i === 2 ? { ...p, connected: false } : p) });
+    expect(app.innerHTML).toContain("任务 3 · 已选 2/3 人");
+    handlers.get("team:draft")!({ ...preview, seats: [1] });
+    expect(app.innerHTML).not.toContain('title="P4 · 任务队员"');
+    handlers.get("room:state")!({ ...state, phaseId: "next", leaderId: "p3" });
+    handlers.get("team:draft")!(preview);
+    expect(app.innerHTML).toContain("任务 1 · 已选 0/2 人");
     expect(socket.emit).not.toHaveBeenCalled();
   });
 
@@ -908,7 +930,7 @@ describe("Table theme phase controls", () => {
     expect(cards).not.toContain("p-host");
   });
 
-  it("keeps task and member choices local and preserves them across changed server snapshots", async () => {
+  it("previews task and member choices, preserves them across snapshots and only proposes on submit", async () => {
     const callbacks = new Map<string, () => void>();
     const players = roomState().players.slice(0, 3).map(p => ({ dataset: { playerId: p.id }, addEventListener: (_: string, cb: () => void) => callbacks.set(p.id, cb) }));
     const quest = { dataset: { questIndex: "2" }, addEventListener: (_: string, cb: () => void) => callbacks.set("quest", cb) };
@@ -923,12 +945,13 @@ describe("Table theme phase controls", () => {
     callbacks.get("quest")!();
     players.forEach(p => callbacks.get(p.dataset.playerId)!());
     expect(app.innerHTML).toContain("3 / 3");
-    expect(socket.emit).not.toHaveBeenCalled();
+    expect(socket.emit.mock.calls.map(([event, payload]) => [event, payload])).toEqual(
+      [[], [0], [0, 1], [0, 1, 2]].map(seats => ["team:draft", { phaseId: state.phaseId, questIndex: 2, seats }]));
     handlers.get("room:state")!({ ...state, players: state.players.map(p => p.id === "p5" ? { ...p, connected: false } : p) });
     expect(app.innerHTML).toContain("3 / 3");
     callbacks.get("submit")!();
-    expect(socket.emit.mock.calls[0][0]).toBe("team:propose");
-    expect(socket.emit.mock.calls[0][1]).toMatchObject({ questIndex: 2, team: players.map(p => p.dataset.playerId) });
+    expect(socket.emit.mock.calls.at(-1)![0]).toBe("team:propose");
+    expect(socket.emit.mock.calls.at(-1)![1]).toMatchObject({ questIndex: 2, team: players.map(p => p.dataset.playerId) });
   });
 
   it("never uses private role artwork for public player seats", async () => {

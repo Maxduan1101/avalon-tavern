@@ -36,11 +36,30 @@ export function nightReflections() {
 
 /** Trace the mirror ray to the nearest wall. Blur and break up its highlights
  * using the grain in the floor map. No reflected ray is cast through the rug. */
-export function varnishedFloor(map: T.Texture) {
+export function varnishedFloor(map: T.Texture, lamp: T.IUniform<number>, windows: T.IUniform<Float32Array>) {
   const floor = new T.MeshStandardMaterial({ map, roughness: .55, bumpMap: map, bumpScale: .052 });
   floor.onBeforeCompile = shader => {
+    shader.uniforms.lampPower = lamp;
+    shader.uniforms.apertures = windows;
     shader.uniforms.wallEdges = { value: new T.Vector4(ROOM.west, ROOM.north, ROOM.east, ROOM.south) };
-    shader.fragmentShader = 'uniform vec4 wallEdges;\n' + shader.fragmentShader.replace("#include <opaque_fragment>", `
+    // Six side windows alternate east/west, the other four face south.
+    shader.fragmentShader = `
+      uniform float lampPower;
+      uniform vec4 wallEdges;
+      uniform float apertures[${windows.value.length}];
+      vec2 moonWindow(vec2 p, bool side) {
+        if (side) {
+          int row = int(clamp(floor(p.y/8.+1.5),0.,2.));
+          return vec2(abs(p.y - float(row-1)*8.), apertures[2*row + (p.x<0.?1:0)]);
+        }
+        int column = abs(p.x)>7.8 ? 1 : 0;
+        return vec2(abs(abs(p.x)-(5.8+4.*float(column))),apertures[p.x<0.?7-column:8+column]);
+      }
+    ` + shader.fragmentShader.replace("#include <roughnessmap_fragment>", `
+      #include <roughnessmap_fragment>
+      float wear = smoothstep(.012,.18,diffuseColor.r);
+      roughnessFactor = mix(.66,.38,wear);
+    `).replace("#include <opaque_fragment>", `
       vec2 floorXZ = mix(wallEdges.xy,wallEdges.zw,vec2(vMapUv.x,1.-vMapUv.y));
       float lacquer = smoothstep(3.88,3.96,length(floorXZ));
       vec3 eye = normalize(cameraPosition - vec3(floorXZ.x, 0., floorXZ.y));
@@ -50,18 +69,25 @@ export function varnishedFloor(map: T.Texture) {
       vec2 travel = abs(walls-floorXZ) / max(abs(bounce.xz),vec2(.001));
       float distanceToWall = min(travel.x,travel.y);
       vec3 projection = vec3(floorXZ.x,0.,floorXZ.y) + bounce * distanceToWall;
-      float span = travel.x < travel.y
-        ? abs(mod(projection.z + 4.,8.) - 4.)
-        : min(abs(abs(projection.x)-5.8),abs(abs(projection.x)-9.8));
+      vec2 pane = moonWindow(projection.xz, travel.x < travel.y);
       float blur = .23 + distanceToWall*.054;
-      float panes = (1.-smoothstep(1.43-blur,1.65+blur,span))
+      float panes = (1.-smoothstep(1.43-blur,1.65+blur,pane.x))
                   * (1.-smoothstep(1.5-blur,1.7+blur,abs(projection.y-3.08)));
-      panes *= 1. - .34*(1.-smoothstep(.04,.08+blur*.39,abs(span-.53)));
-      panes *= step(wallEdges.y+.2, projection.z);
+      panes *= pane.y*step(wallEdges.y+.2, projection.z);
       float grain = smoothstep(.014,.25,diffuseColor.r);
       float fresnel = pow(1.-max(0.,eye.y),3.);
       outgoingLight += lacquer * vec3(.126,.305,.49) * panes *
-        (.07 + .5*fresnel) * (.22+.78*grain) / (1.+.028*distanceToWall);
+        (.12 + .69*fresnel) * (.22+.78*grain) / (1.+.028*distanceToWall);
+      // Diffuse moonlight follows the nearest shutter, even from above.
+      vec2 clearance = vec2(wallEdges.z-abs(floorXZ.x),wallEdges.w-floorXZ.y);
+      vec2 source = moonWindow(floorXZ, clearance.x < clearance.y);
+      float spill = source.y * (1.-smoothstep(.8,2.6,source.x))
+                  * (1.-smoothstep(.25,3.6,abs(min(clearance.x,clearance.y)-2.1)));
+      outgoingLight += spill * (.19+.81*grain) * vec3(.069,.154,.251);
+      // Project the pendant onto the floor at the reflected view angle.
+      vec2 shadeHit = floorXZ + bounce.xz * (4.84/max(.01,bounce.y));
+      float glow = 1. - smoothstep(.28,1.8+.072*length(floorXZ),length(shadeHit));
+      outgoingLight += lampPower*lacquer*glow*(.05+.19*grain)*vec3(.68,.41,.19);
       #include <opaque_fragment>
     `);
   };
@@ -113,56 +139,24 @@ export function woodFibre(ctx:Paint, width:number, height:number, step:number, r
   ctx.restore();
 }
 
-/** A rainy night outside the glass. Several planes of firs, wet slate and distant
- * lit windows sit behind a layer of stationary condensation and moving rain. */
-export function nightOutside(ctx:Paint, random:Random) {
-  const w=768,h=512;
-  const sky = ctx.createLinearGradient(0,0,0,h);
-  sky.addColorStop(0,"#294663"); sky.addColorStop(.45,"#83adc9");
-  sky.addColorStop(.69,"#abcad7"); sky.addColorStop(1,"#354d64");
-  ctx.fillStyle=sky; ctx.fillRect(0,0,w,h);
-  for(let i=0;i<100;i++){
-    const x=random()*w, y=random()*h*.83;
-    ctx.save();ctx.translate(x,y);ctx.scale(1,.17+random()*.18);
-    const haze=ctx.createRadialGradient(0,0,0,0,0,70+random()*190);
-    haze.addColorStop(0,i%2 ? "#e6f8ff25" : "#18365025");haze.addColorStop(1,"#274d6600");
-    ctx.fillStyle=haze;ctx.fillRect(-280,-280,560,560);ctx.restore();
-  }
-  for(let layer=0;layer<3;layer++){
-    ctx.fillStyle=["#597e9699","#34576dca","#1d394edf"][layer];
-    for(let x=-18;x<w+30;x+=10+random()*18){
-      const base=330+layer*50+25*Math.sin(x*.012+layer);
-      const tall=50+random()*150;
-      ctx.beginPath();ctx.moveTo(x,base-tall);
-      for(let i=0;i<=38;i++){
-        const t=i/38;
-        ctx.lineTo(x+(i%2?1:-1)*t*tall*(.07+random()*.16), base-tall*(1-t));
-      }
-      ctx.lineTo(x,base+110);ctx.fill();
-    }
-  }
-  ctx.fillStyle="#1a3043";
-  for(let x=-30;x<w;x+=93+random()*50) {
-    const y=372+random()*79;
-    ctx.beginPath();ctx.moveTo(x,512);ctx.lineTo(x,y);ctx.lineTo(x+52,y-39);
-    ctx.lineTo(x+130,y); ctx.lineTo(x+130,512); ctx.fill();
-    ctx.fillRect(x+80,y-45,11,46);
-    for(let k=0;k<3;k++){
-      if(random()>.6) continue;
-      const wx=x+26+k*23, wy=y+21;
-      const light=ctx.createRadialGradient(wx,wy,1,wx,wy,22);
-      light.addColorStop(0,"#ffd4978c");light.addColorStop(1,"#ffae6200");
-      ctx.save();ctx.fillStyle=light;ctx.fillRect(wx-22,wy-22,44,44);
-      ctx.fillStyle="#ffd796b0";ctx.fillRect(wx-3,wy-4,5,8);ctx.restore();
-    }
-  }
-  for(let i=0;i<1600;i++){
-    const x=random()*w, y=random()*h, r=.35+random()**4*2.3;
-    ctx.beginPath();ctx.ellipse(x,y,r,r*1.36,.08,0,Math.PI*2);
-    ctx.fillStyle="#162e413d";ctx.fill();
-    ctx.fillStyle="#d5f4ff68";ctx.fillRect(x-r*.5,y+.55*r,r,.69);
-  }
-  const frame=ctx.createRadialGradient(384,260,80,384,260,454);
-  frame.addColorStop(0,"#12263500"); frame.addColorStop(.71,"#081d3425");frame.addColorStop(1,"#071725ce");
-  ctx.fillStyle=frame;ctx.fillRect(0,0,w,h);
+/** Gold catches the pendant separately from the matte green cloth. At
+ * oblique angles fade out individual threads before they begin to alias. */
+export function stitchedFelt(map:T.Texture) {
+  const felt = new T.MeshPhysicalMaterial({map, roughness:.96, bumpMap:map, bumpScale:.011,
+    sheen:.27, sheenColor:0x8aa8ac, sheenRoughness:.92});
+  felt.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <color_fragment>", `
+      #include <color_fragment>
+      vec2 rows = vec2(vMapUv.x + .21*vMapUv.y, vMapUv.y - .21*vMapUv.x) * 480.;
+      vec2 visibility = 1. - smoothstep(vec2(.23),vec2(.57),fwidth(rows));
+      float weave = dot(abs(fract(rows)-.5) - .25, visibility);
+      float thread = smoothstep(.012,.21,diffuseColor.r - diffuseColor.b);
+      diffuseColor.rgb *= 1. + .16*weave + .19*thread;
+    `).replace("#include <metalnessmap_fragment>", `
+      #include <metalnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor,.49,thread);
+      metalnessFactor = .32*thread;
+    `);
+  };
+  return felt;
 }

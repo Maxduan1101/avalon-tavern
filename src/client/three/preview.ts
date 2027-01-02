@@ -2,6 +2,7 @@ import * as T from "three";
 import { type Avatar } from "../../shared/tavern";
 import { Actor, costume } from "./actor";
 import { lightRoom, contact } from "./stage";
+import { display, renderRatio, shadowsOn } from "../display";
 import { disposeAssets } from "./batch";
 
 // The selected costume is the actual in-game rig. Drag to see the back or tap to hop.
@@ -10,9 +11,9 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
   if(!gl) { host.dataset.preview="flat"; return; }
   const gpu=new T.WebGLRenderer({canvas,context:gl,antialias:true,alpha:false});
   gpu.toneMapping=T.ACESFilmicToneMapping;
-  gpu.toneMappingExposure=1.03;
-  // Keep baked contact shadows on touch devices without an extra render pass.
-  gpu.shadowMap.enabled=matchMedia("(pointer:fine)").matches;
+  const coarse=matchMedia("(pointer: coarse)").matches;
+  gpu.toneMappingExposure=1.03*display.brightness/100;
+  gpu.shadowMap.enabled=shadowsOn(display,coarse);
   gpu.shadowMap.type=T.PCFShadowMap;
   const scene=new T.Scene(),cam=new T.PerspectiveCamera(36,1,.1,35);
   scene.background=new T.Color(0x0b1826);
@@ -86,7 +87,7 @@ export function preview(host:HTMLElement,canvas:HTMLCanvasElement) {
     if(host.offsetWidth!==w || host.offsetHeight!==h || title!==top){
       w=host.offsetWidth;h=host.offsetHeight;top=title;
       if(!w||!h)return;
-      gpu.setPixelRatio(Math.min(devicePixelRatio,1.6));
+      gpu.setPixelRatio(renderRatio(display.profile,coarse,w,h,devicePixelRatio,gpu.capabilities.maxTextureSize));
       gpu.setSize(w,h,false);
       // Frame the feet and the crown in the available space above the form.
       const fovHeight=mobile?Math.max(3.48*h/Math.max(top,165),4.88*h/w):Math.max(4.52,7*h/w);

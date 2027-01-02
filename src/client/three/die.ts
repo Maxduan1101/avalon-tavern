@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { TABLE } from "../../shared/floorPlan";
 import { batch } from "./batch";
 
-const half = .21, bevel = .05, felt = 1.14;
+const half = .21, bevel = .05, felt = TABLE.top;
 const up = new THREE.Vector3(0, 1, 0);
 const front = new THREE.Vector3(0, 0, 1);
 const faces = [
@@ -36,12 +37,6 @@ function makeDie() {
   return batch(body);
 }
 
-// Keep the landing on the thrower's spoke, inside any nearby props in table.ts.
-const props = [
-  [2.08, .2, .65], [-2, -.9, .62], [-1.8, 1.18, .76],
-  [-1.17, 1.81, .58], [1.64, 1.5, .64], [-1.69, 1.66, .44],
-];
-
 export class Die {
   readonly root = new THREE.Group();
   private readonly body = makeDie();
@@ -63,13 +58,11 @@ export class Die {
 
   roll(start: THREE.Vector3, seatAngle: number, value: number, now: number): void {
     const x = Math.sin(seatAngle), z = -Math.cos(seatAngle);
-    let radius = 1.82;
-    while (radius > 1.3 && props.some(([px, pz, r]) => Math.hypot(x * radius - px, z * radius - pz) < r)) {
-      radius -= .06;
-    }
+    // Across from the glass, clear of both the identity card and the vote marker.
+    const radius = TABLE.radius - .54;
     this.started = now;
     this.from.copy(start);
-    this.to.set(x * radius, felt + half, z * radius);
+    this.to.set(x * radius + .56 * z, felt + half, z * radius - .56 * x);
     this.axis.set(-z, .47, x).normalize();
     this.landing.setFromUnitVectors(faces[value - 1], up)
       .premultiply(new THREE.Quaternion().setFromAxisAngle(up, .16 - seatAngle));
@@ -100,7 +93,7 @@ export class Die {
     const p = this.root.position.lerpVectors(this.from, this.to, flight);
     p.y += lift + flight * (support * scale - half);
     this.shadow.position.y = felt + .004 - p.y;
-    this.shadow.visible = p.x * p.x + p.z * p.z < 2.35 ** 2;
+    this.shadow.visible = p.x * p.x + p.z * p.z < TABLE.radius ** 2;
     this.shadow.material.opacity = .29 / (1 + 7 * lift);
     this.shadow.scale.setScalar(scale * (1 + .42 * lift));
   }

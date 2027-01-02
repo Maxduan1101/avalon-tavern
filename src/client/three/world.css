@@ -29,19 +29,18 @@
 [data-world] .inn-stage[data-mode=follow] .inn-hint { display:none; }
 [data-world] .inn-pawn::before, [data-world] .inn-stride::before, [data-world] .inn-stride::after,
 [data-world] [data-fx=fart] i { display:none; }
-[data-world] .inn-camera {
-  position:absolute; z-index:16; left:0; top:12px; display:flex; align-items:center; color:#d7e6f0;
-  border:1px solid #aac8e04f; border-radius:10px; background:#09131ecc; box-shadow:0 2px 8px #0005;
+[data-world] .inn-serve {
+  position:absolute; z-index:16; right:6px; top:10px; display:flex; gap:7px;
+  pointer-events:none;
 }
-.inn-camera button {
-  appearance:none; display:flex; align-items:center; justify-content:center; gap:5px;
-  min-width:38px; height:37px; color:inherit; font-size:13px; padding:0 9px;
-  border-radius:9px; background:none; border:0;
+[data-world] .inn-stage:not([data-mode=mix]) .inn-serve { top:auto; bottom:3%; }
+.inn-serve button {
+  pointer-events:auto; min-width:48px; min-height:40px; color:#ebe1cf;
+  font-size:14px; padding:0 14px; border-radius:22px;
+  border:1px solid #c8ab7e7a; background:#09131ed9; box-shadow:0 2px 8px #0005;
 }
-.inn-camera [data-put][hidden] { display:none; }
-.inn-camera [data-put] { border-left:1px solid #95b9d343; border-radius:0 9px 9px 0; }
-.inn-camera button:hover { background:#b5d7f21a; }
-.inn-camera [data-camera=reset] { border-inline:1px solid #95b9d343; border-radius:0; }
+.inn-serve button:hover { background:#243346ed; }
+.inn-serve [hidden], .inn-stage:not([data-mode=mix]) [data-leave-counter] { display:none; }
 [data-world] .inn-tricks [data-camera] { display:flex; color:#d1e7f4; }
 [data-world] .inn-tricks [data-camera][aria-pressed=true] { background:#274960e0; border-color:#abdbec; }
 [data-world] .orbit-hint { display:inline; }
@@ -50,8 +49,6 @@
 @media(max-width:800px),(orientation:portrait){
   [data-world] .inn-stage .inn-seat { --size:min(15.4cqw,15.4cqh); }
   [data-world] .inn-seat .inn-tag { min-width:86%; max-width:18.8cqw; bottom:-12px; padding:1px 3px; }
-  [data-world] .inn-camera { top:8px; left:3px; }
-  .inn-camera button { min-width:32px; height:32px; padding:0 6px; font-size:12px; }
   [data-world] .inn-center .table-phase { font-size:clamp(16px,4.9cqw,24px); }
   [data-world] .inn-center .inn-detail { font-size:12px; }
   [data-world] .inn-offset :is(.table-phase,.inn-detail) { font-size:12px; }
@@ -100,11 +97,11 @@
   box-shadow:0 4px 18px #01040aa6, inset 0 1px 0 #d7efff17;
   opacity:0; translate:-50% 8px; transition:opacity .22s, translate .22s;
 }
+[data-world] .inn-use:empty { visibility:hidden; }
 [data-world] .inn-use.on:enabled { pointer-events:auto; cursor:pointer; }
 [data-world] .inn-stage:has(.inn-use.on) .inn-hint,
-[data-world] .inn-stage[data-mode=aim] .inn-camera,
-[data-world] .inn-stage[data-mode=mix] :is(.inn-camera [data-camera],.inn-center),
-[data-world] .inn-prompt,
+[data-world] .inn-stage[data-mode=aim] .inn-serve,
+[data-world] .inn-stage[data-mode=mix] .inn-center,
 [data-world] .inn-stage[data-mode=aim] ~ .inn-actions .assassin-target + [data-action=assassinate]:disabled,
 [data-world] .inn-stage[data-shot] ~ .inn-actions { display:none; }
 [data-world] .inn-use.on { opacity:1; translate:-50% 0; }
@@ -115,7 +112,27 @@
   background:#e5c398; box-shadow:0 0 8px #deb479;
 }
 [data-world] .inn-use:not(.on)::before { display:none; }
-[data-world] .inn-stage:not([data-mode=mix]) .inn-camera [data-bar] { border-left:1px solid #95b9d343; border-radius:0 9px 9px 0; color:#e9d4b7; }
+/* Keep prompts for nearby objects and aiming on the same edge as match actions.
+   The stage keeps a constant size as the player passes windows and lamps. */
+[data-world] .inn-interact {
+  grid-area:panel; place-self:end; width:100%; display:flex; flex-wrap:wrap;
+  align-items:center; justify-content:flex-end; gap:5px; pointer-events:none; z-index:16;
+}
+[data-world] .inn-interact .inn-use,
+[data-world] .inn-interact .inn-serve { position:static; translate:none; min-width:0; }
+[data-world] .inn-interact .inn-use { max-width:100%; min-height:42px; flex:0 1 auto; padding-inline:12px; }
+[data-world] .inn-interact .inn-use:not(.on),
+[data-world] .inn-stage:not([data-mode=mix]) + .inn-interact [data-leave-counter],
+[data-world] .inn-stage:not([data-mode=mix]) + .inn-interact .inn-serve:has([data-put][hidden]) { display:none; }
+[data-world] .inn-stage:not([data-mode=mix]) + .inn-interact:has([data-put]:not([hidden])) .inn-use { max-width:calc(100% - 70px); }
+@media (min-width:681px), (min-width:531px) and (orientation:landscape) {
+  [data-world] .inn-play:has(.inn-interact :is(.inn-use.on,[data-put]:not([hidden]))) .inn-actions {
+    margin-bottom:50px; max-height:calc(100% - 50px);
+  }
+}
+@media (max-width:680px) and (orientation:portrait), (max-width:530px) {
+  [data-world] .inn-interact { grid-area:stage; }
+}
 [data-world] .inn-play:has([data-mode=mix]) :is(.inn-tricks,.inn-stick,.inn-shortcuts) { visibility:hidden; }
 [data-world] .inn-stage[data-mode=mix] { cursor:grab; }
 [data-world] .inn-cross {
@@ -139,3 +156,105 @@
   border-color:#ff6a55; background:linear-gradient(#4b1a16,#250d0c); color:#ffe2da; box-shadow:0 0 16px #ff4b3399;
 }
 [data-world] .inn-seat.is-lit .inn-tag { box-shadow:inset 0 0 0 1px #ffd27a66, 0 0 12px #deb47966; }
+
+/* A narrow sight on touch screens. Desktop uses the pointer itself. */
+@media(pointer:coarse) {
+  [data-world] .inn-stage[data-mode=mix]:not([data-serving])::after {
+    content:""; position:absolute; z-index:5; pointer-events:none; left:50%; top:50%; translate:-50% -50%;
+    width:10px; height:10px; border:1.5px solid #fff5d5de; border-radius:50%; box-shadow:0 0 3px #161311;
+  }
+}
+[data-world] .inn-stage[data-mode=mix] .inn-use { font-family: "Noto Serif SC",serif; letter-spacing:.08em; }
+.cellar-ledger {
+  position:fixed; margin:auto; padding:9px; border:2px solid #9e6f3d; border-radius:5px 13px 13px 5px;
+  color:#422512; background:linear-gradient(90deg,#341d14,#764126 4%,#412115 6%,#613821);
+  box-shadow:0 16px 70px #000b; width:min(385px,91vw); max-height:92dvh;
+  font:16px/1.7 "Noto Serif SC","Songti SC",serif;
+}
+.cellar-ledger::backdrop { background:#03050896; backdrop-filter:blur(3px); }
+.cellar-ledger>div {
+  padding:36px 9% 12px; border-radius:2px 6px 6px 2px; text-align:center;
+  box-shadow:inset 0 0 20px #77501244,0 3px #af905e,0 5px #e0c494;
+  background:radial-gradient(ellipse at 30% 40%,#fff1cd55,transparent 80%),
+    repeating-linear-gradient(7deg,#96551909 0 1px,transparent 1px 5px),linear-gradient(90deg,#ae8655,#e3c996 5%,#f7e6bf 24%,#f3dbad 93%,#dbc18f);
+}
+.cellar-ledger small { color:#754b32; font-size:13px; letter-spacing:.15em }
+.cellar-ledger h2 { color:inherit; margin:8px 0 0; font-size:26px; letter-spacing:.1em }
+.cellar-ledger em { display:block; font-style:normal; color:#9a5925; margin:4px 0 14px }
+.cellar-ledger p { display:flex; gap:8px; align-items:center; margin:4px 0; font-size:15px; font-weight:600 }
+.cellar-ledger i { width:9px; height:9px; background:var(--ink); rotate:45deg; border:1px solid #663a26aa }
+.cellar-ledger b { flex:1; border-top:1px dotted #aa7e53 }
+.cellar-ledger blockquote { margin:22px 0 8px; padding-top:14px; min-height:88px; text-align:left; font-size:14px; color:#724935; border-top:1px solid #934f2655 }
+.cellar-ledger footer { display:flex; justify-content:space-between; align-items:center; font:15px Georgia,serif }
+.cellar-ledger button { width:40px; height:40px; border:0; color:#623618; background:none; font:26px Georgia,serif; cursor:pointer }
+.cellar-ledger button:hover { color:#b63d1c }
+.cellar-ledger [data-close] { position:absolute; top:13px; right:12px; font-size:21px }
+[data-world] .inn-play .inn-stage[data-mode=mix] .inn-center.inn-offset,
+[data-world] .inn-stage[data-mode=mix] ~ :is(.foyer-invite,.inn-actions),
+[data-world] .inn-stage[data-mode=mix] :is(.inn-hint,.inn-walker-name) { visibility:hidden; pointer-events:none; }
+
+
+/* Give the opening shot the full screen. HUD elements keep their layout so
+   picking and portrait rotation are stable while cards are in flight. */
+.inn-room[data-world]:has(.inn-stage[data-dealing]) :is(.inn-header,.inn-quests,.inn-actions,.inn-controls,.inn-center,.inn-interact),
+.inn-room[data-world]:has(.inn-stage[data-peeking]) :is(.inn-header,.inn-quests,.inn-controls,.inn-interact) {
+  visibility:hidden;
+}
+.inn-room[data-world][data-phase=reveal] .inn-center.inn-offset {
+  display:flex; align-items:center; gap:9px; border:0; box-shadow:none; background:#08141f99;
+  border-radius:20px; padding:3px 12px; margin:0; left:50% !important;
+}
+[data-world][data-phase=reveal] .inn-center.inn-offset .game-timer { margin:0; }
+[data-world][data-phase=reveal] .inn-center.inn-offset .game-timer-time { font-size:17px; }
+[data-world][data-phase=reveal] .inn-center :is(.inn-detail,.game-timer-track),
+[data-world] .inn-seat .player-status:empty, [data-world] .inn-stage :is(.table-cards,.vote-token) { display:none; }
+@media (min-width:681px), (min-width:531px) and (orientation:landscape) {
+  .inn-room[data-world][data-phase=reveal] .inn-play { --rail:clamp(132px,14vw,202px); }
+}
+
+.inn-room[data-world][data-phase=reveal] .inn-play { --track:0px; }
+.inn-room[data-world][data-phase=reveal] .inn-quests { visibility:hidden; }
+.inn-room[data-world][data-phase=reveal] .inn-actions { align-self:end; }
+.inn-room[data-world]:has(.inn-stage[data-bowed]) .inn-world::after {
+  background:radial-gradient(ellipse at 50% 60%,#08101c3b,#04070ecc 76%,#02060ae0);
+}
+.inn-room[data-world] .inn-stage[data-bowed] .inn-seat { visibility:hidden; }
+
+/* Reclaim the empty panel while a teammate is drafting. Keep the action row
+   and the touch stick below the felt, including on landscape phones. */
+.inn-room[data-world][data-phase=team] .inn-play:not(:has(> .inn-actions > *)) > .inn-stage {
+  grid-column:1 / -1;
+}
+.inn-room[data-world][data-phase=team] .inn-actions:not(:has(> *)) { display:none; }
+
+.inn-stage[data-peeking] ~ .inn-actions > :not(.night-ritual,[data-action=finish-peek]),
+.inn-stage[data-dealing] > .round-table { display:none }
+.inn-stage:not([data-dealing]):has(> .round-table) > :not(.round-table) { visibility:hidden }
+.inn-stage > .round-table:is(.mission-outcome,.proposal-outcome) {
+  position:absolute; inset:0; width:100%; height:100%; max-width:none; overflow:auto;
+  background:radial-gradient(ellipse, #162636ef, #07121ae3 65%, transparent 94%);
+}
+.inn-room[data-world][data-phase=reveal] .inn-center.inn-offset {
+  max-width:96%; text-wrap:balance; white-space:normal; padding:7px 16px;
+}
+.inn-room[data-world][data-phase=reveal] .inn-center .table-phase {
+  font-size:clamp(15px,1.7vw,21px); letter-spacing:.045em;
+}
+
+.inn-stage[data-lights] .lamp-tally {
+  display:flex; gap:21px; color:#ff9b88; position:fixed; top:7dvh; left:50%; transform:translateX(-50%);
+  padding:6px 16px; background:#050e17de; border:1px solid #dab87791; border-radius:22px;
+  font:600 21px Georgia,serif; pointer-events:none;
+}
+.lamp-tally span { display:flex; align-items:center; gap:6px; }
+.lamp-tally span:first-child { color:#73efbe; }
+.inn-room[data-unfolding][data-world] .mission-outcome { display:none; }
+.inn-stage[data-showdown]:not([data-dealing]) > .round-table.mission-outcome {
+  position:fixed; inset:auto auto max(5dvh,env(safe-area-inset-bottom)) 50%; transform:translateX(-50%);
+  display:flex; flex-direction:row; justify-content:center; width:max-content; max-width:96vw; height:auto;
+  padding:12px 24px; gap:15px; border:1px solid #dab87791; border-radius:9px;
+  background:linear-gradient(#152231f5,#09111df5); animation:none;
+}
+.inn-stage[data-showdown] > .mission-outcome > :not(h2,.outcome-tally) { display:none }
+.inn-stage[data-showdown] > .mission-outcome :is(h2,.outcome-tally) { font-size:clamp(14px,2vw,22px); margin:0; animation:none; }
+.inn-room[data-world] .inn-stage:is([data-lights],[data-showdown]) { overflow:visible; }
